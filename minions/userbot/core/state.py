@@ -221,6 +221,17 @@ CREATE TABLE IF NOT EXISTS rejected (
     id    INTEGER PRIMARY KEY,
     title TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS drafts (
+    id       INTEGER PRIMARY KEY,
+    draft_id INTEGER NOT NULL,
+    title    TEXT NOT NULL,
+    since    REAL NOT NULL DEFAULT 0,
+    items    TEXT NOT NULL DEFAULT '{{}}',
+    msg_ids  TEXT NOT NULL DEFAULT '[]',
+    text     TEXT NOT NULL DEFAULT '',
+    spans    TEXT NOT NULL DEFAULT '[]',
+    thumb    TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS cabinet (
     nick   TEXT PRIMARY KEY,
     at     REAL NOT NULL DEFAULT 0,
@@ -320,6 +331,7 @@ _MOMENTS = {
     'emoji_used': ('at',),
     'posted': ('at',),
     'pending': ('since',),
+    'drafts': ('since',),
     'cabinet': ('at',),
     'cursor': ('next_at', 'start_at', 'last_at'),
     'membership_events': ('ts',),
@@ -427,8 +439,23 @@ _REGISTERS = {
     'posted': ('title', 'at', 'links', 'msg_ids'),
     'pending': ('title', 'since', 'items', 'msg_ids'),
     'rejected': ('title',),
+    'drafts': (
+        'draft_id',
+        'title',
+        'since',
+        'items',
+        'msg_ids',
+        'text',
+        'spans',
+        'thumb',
+    ),
 }
-"""The poster's three registers, and the columns each one carries.
+"""The poster's four registers, and the columns each one carries.
+
+``drafts`` is one step of the same life a video has in the other three --
+pending, then a draft waiting for the owner's yes, then posted or rejected --
+so it lives beside them and is saved in the SAME commit (``set_registers``):
+a post cannot be on the posted list while its draft still waits.
 
 Named here rather than passed in, because the table name reaches SQL as a
 STRING -- an identifier cannot be a bound parameter. Looking it up in this
@@ -1292,8 +1319,17 @@ class StateStore:
     wrong one. It reads as though this service owned the file.
     """
 
-    conn: sqlite3.Connection
+    conn: _Conn
     service: str
+
+    def flush(self) -> None:
+        """Put held-back commits on disk now, before an irreversible act.
+
+        Coalescing (a Drive backup) holds commits for the next tick, so a
+        write that must survive a kill -- the draft taken off before its
+        send -- calls this instead of trusting the tick.
+        """
+        self.conn.flush()
 
     # --- per-peer rows ---------------------------------------------------
 
@@ -1682,13 +1718,25 @@ class StateStore:
         rewriting the pending groups and the rejected titles too, which is
         what one shared JSON block made every save do.
         """
-        self.conn.execute(f'DELETE FROM {table}')  # noqa: S608
-        marks = ', '.join('?' * len(_REGISTERS[table]))
-        self.conn.executemany(
-            f'INSERT INTO {table} ({", ".join(_REGISTERS[table])}) '  # noqa: S608
-            f'VALUES ({marks})',
-            rows,
-        )
+        self.set_registers({table: rows})
+
+    def set_registers(
+        self, tables: Mapping[str, Iterable[tuple[object, ...]]]
+    ) -> None:
+        """Replace several registers in ONE commit.
+
+        A video moves between registers -- a draft becomes a post -- and a
+        kill between two commits would leave it in both: posted, and still
+        a draft a second yes publishes again. One commit has no between.
+        """
+        for table, rows in tables.items():
+            cols = _REGISTERS[table]
+            self.conn.execute(f'DELETE FROM {table}')  # noqa: S608
+            self.conn.executemany(
+                f'INSERT INTO {table} ({", ".join(cols)}) '  # noqa: S608
+                f'VALUES ({", ".join("?" * len(cols))})',
+                rows,
+            )
         self.conn.commit()
 
     def rows_of(self, table: str) -> list[sqlite3.Row]:

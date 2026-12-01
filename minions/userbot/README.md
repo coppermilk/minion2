@@ -118,7 +118,8 @@ collected again. Silence publishes nothing. Only a reply to a draft and a
 whole answer word count -- "yes" anywhere else is talk. A network that
 arrives before the answer reopens the draft: the group flushes again at
 once into a new, fuller draft, and a yes to the old one gets the `stale`
-line. Drafts live in `drafts.json` next to the poster's state, survive a
+line. Drafts are the poster's fourth register (`drafts` in `userbot.db`,
+saved in one commit with `posted`, `pending` and `rejected`), survive a
 restart, and their source messages are in the dedup set, so backfill does
 not draft a video twice. `false` posts at once, as before. While approval
 is on the grid keeper ships `dry`: a post the owner said yes to is not
@@ -351,7 +352,6 @@ of scalars and are the only part worth reading by eye.
   peers.db                     per-peer ledger + dedup marks, both engines
   cursors.json                 mood, session marks, daily counters, queues
   aggregator_state.json        the posted log + groups still collecting
-  drafts.json                  posts waiting for the owner's yes (approval)
   greeter_state.json           the admin-log cursor and DM budget
   comod.json                   who is on which shelf
   links.json                   link keeper: mode, history cursor, edits today

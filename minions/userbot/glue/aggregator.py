@@ -11,7 +11,6 @@ reaction side: ``on_posted``, called once per delivered post.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from dataclasses import dataclass
@@ -19,7 +18,6 @@ from dataclasses import field
 from typing import TYPE_CHECKING
 
 from minion_core.adapters import userchat
-from minion_core.kernel import atomic_write
 from minions.userbot.core.humanize import PhraseBag
 from minions.userbot.core.matching import action_ok
 from minions.userbot.core.matching import duration_seconds
@@ -32,8 +30,8 @@ from minions.userbot.core.models import Draft
 from minions.userbot.core.models import Group
 from minions.userbot.core.models import Item
 from minions.userbot.core.models import Posted
-from minions.userbot.core.poststate import draft_from_record
-from minions.userbot.core.poststate import draft_record
+from minions.userbot.core.poststate import draft_from_row
+from minions.userbot.core.poststate import draft_row
 from minions.userbot.core.poststate import pending_from_row
 from minions.userbot.core.poststate import pending_row
 from minions.userbot.core.poststate import posted_from_row
@@ -46,7 +44,6 @@ from minions.userbot.engines.premium_emoji import PremiumMessage
 if TYPE_CHECKING:
     from collections.abc import Awaitable
     from collections.abc import Callable
-    from pathlib import Path
 
     from minions.userbot.core import state
     from minions.userbot.core.humanize import Variety
@@ -67,8 +64,6 @@ REJECTED_CAP = 300
 # Dedup-mark prefix of the announce phrases already used this round (the
 # PhraseBag memory): one mark per used phrase, at most the pool's size.
 ANNOUNCE_MARKS = 'announce:'
-# The drafts waiting for the owner's answer, next to the poster's state.
-DRAFTS_FILE = 'drafts.json'
 # Characters trimmed off an answer before it is compared: "da!" is "da".
 ANSWER_TRIM = ' .!\n'
 
@@ -86,7 +81,6 @@ class AggregatorDeps:
     field_keys: tuple[str, ...]  # incoming JSON field names to read
     variety: Variety  # non-repeating picker for the post decoration
     mode: str = 'live'  # for the restore log only
-    drafts: Path | None = None  # drafts.json; None keeps drafts in memory
 
 
 @dataclass
@@ -470,16 +464,22 @@ class LinkAggregator:
     async def _publish(self, draft: Draft) -> None:
         """Post the draft exactly as it was shown, once.
 
-        It leaves the waiting list BEFORE the send, so a second yes that
-        arrives while the first one is still sending finds nothing to post.
+        It leaves the waiting list -- in memory and on disk -- BEFORE the
+        send, so a second yes that arrives while the first one is still
+        sending finds nothing to post, and a kill mid-send cannot leave a
+        draft that the old yes publishes again. After such a kill the video
+        comes back through backfill as a NEW draft, for the owner to judge.
         Nothing delivered puts it back: the owner answers again later.
         """
         del self.drafts[draft.draft_id]
+        self._save()
+        self.deps.store.flush()  # on disk even when a Drive backup coalesces
         message = PremiumMessage(draft.text, draft.spans)
         posts = await self._deliver_post(message, draft.thumb)
         if not posts:
             log.warning('approved %r did not go out', draft.group.title)
             self.drafts[draft.draft_id] = draft
+            self._save()
             await self._say(self.deps.consts.approval.failed)
             return
         self._record_posted(draft.group)
@@ -584,7 +584,11 @@ class LinkAggregator:
         return await self.deps.account.send(target, text)
 
     def _save(self) -> None:
-        """Persist the three registers, each to its own table.
+        """Persist the four registers, each to its own table, in one commit.
+
+        One commit, because a video moves between them: a kill between a
+        ``posted`` write and a ``drafts`` write would leave a published post
+        still waiting as a draft, and a second yes would publish it again.
 
         Insertion order, NOT sorted: each register is capped from the front,
         so the order is what makes "newest" mean anything after a restart --
@@ -594,16 +598,14 @@ class LinkAggregator:
         rejected title no longer costs a rewrite of three hundred published
         posts sitting in the same JSON object.
         """
-        store = self.deps.store
-        store.set_rows('posted', [posted_row(p) for p in self.posted])
-        store.set_rows('pending', [pending_row(g) for g in self.groups])
-        store.set_rows('rejected', [(t,) for t in self.rejected])
-        if self.deps.drafts is not None:
-            body = [draft_record(d) for d in self.drafts.values()]
-            atomic_write(
-                self.deps.drafts,
-                json.dumps(body, ensure_ascii=False, indent=1).encode('utf-8'),
-            )
+        self.deps.store.set_registers(
+            {
+                'posted': [posted_row(p) for p in self.posted],
+                'pending': [pending_row(g) for g in self.groups],
+                'rejected': [(t,) for t in self.rejected],
+                'drafts': [draft_row(d) for d in self.drafts.values()],
+            }
+        )
 
     def restore(self) -> None:
         """Reload saved state and re-arm timers (call once at startup).
@@ -636,22 +638,10 @@ class LinkAggregator:
         self._rebuild_ids()
 
     def _restore_drafts(self) -> None:
-        """Load the drafts still waiting for an answer.
-
-        A missing file is no drafts. A broken one is an error, as with the
-        store: read as "no drafts", it would let backfill collect and draft
-        those videos a second time.
-        """
-        path = self.deps.drafts
-        if path is None or not path.exists():
-            return
-        raw = json.loads(path.read_text(encoding='utf-8'))
-        for record in raw if isinstance(raw, list) else []:
-            draft = (
-                draft_from_record(record) if isinstance(record, dict) else None
-            )
-            if draft is not None:
-                self.drafts[draft.draft_id] = draft
+        """Load the drafts still waiting for an answer; their ids dedup."""
+        for row in self.deps.store.rows_of('drafts'):
+            draft = draft_from_row(row)
+            self.drafts[draft.draft_id] = draft
         self._rebuild_ids()
 
     def _restore_pending(self) -> None:
