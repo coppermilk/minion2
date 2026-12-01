@@ -55,6 +55,7 @@ from minions.userbot.core.config import backup_base
 from minions.userbot.core.config import load_config
 from minions.userbot.core.config import load_constants
 from minions.userbot.core.config import load_env
+from minions.userbot.core.config import load_review_params
 from minions.userbot.core.config import load_runtime
 from minions.userbot.core.config import read_json
 from minions.userbot.core.config import resolve_session_backup
@@ -78,6 +79,7 @@ from minions.userbot.engines.premium_emoji import build_premium_message
 from minions.userbot.glue.aggregator import LEGACY_DRAFTS_FILE
 from minions.userbot.glue.aggregator import AggregatorDeps
 from minions.userbot.glue.aggregator import LinkAggregator
+from minions.userbot.glue.board import SiteBoard
 from minions.userbot.glue.commands import CommandRouter
 from minions.userbot.glue.comments import CommentCounter
 from minions.userbot.glue.comments import CounterDeps
@@ -366,6 +368,8 @@ class Userbot:
                 self.audience.note_membership,
             ),
         )
+        # Drafts wait on the site's team board for the approver role.
+        review_params = load_review_params(self.settings)
         self.aggregator = LinkAggregator(
             AggregatorDeps(
                 account=self.account,
@@ -378,6 +382,8 @@ class Userbot:
                 variety=self._variety,
                 mode=self.mode,
                 legacy_drafts=pdir / LEGACY_DRAFTS_FILE,
+                reviewer=SiteBoard(review_params),
+                board=review_params,
             )
         )
         # Link keeper: rewrites raw video links in the profile's channel to
@@ -456,21 +462,13 @@ class Userbot:
             text
         ):
             return
-        if await self.router.nudge_unknown(msg, text) or await self._answer(
-            msg
-        ):
+        if await self.router.nudge_unknown(msg, text):
             return
         self.audience.record_message(msg)
         if self.reactions.params.enabled:
             self.comment_watch.on_message(msg)
         if msg.chat_id == self.config.source:
             await self.aggregator.on_message(msg)
-
-    async def _answer(self, msg: userchat.Msg) -> bool:
-        """Take the owner's yes/no to a draft in the source chat."""
-        if msg.chat_id != self.config.source:
-            return False
-        return await self.aggregator.answer(msg)
 
     async def _operator_command(self, msg: userchat.Msg, text: str) -> bool:
         """Run an operator-only command (the link keeper's), else False.
@@ -601,6 +599,8 @@ class Userbot:
             await self._maybe_probe(now)
             if self.reactions.params.enabled:
                 self.reactions.mark_alive(now)  # learn actual on-hours
+            if self.config.approval:
+                await self.aggregator.poll(now)
             self._log_pending()
 
     def next_probe(self) -> float:
