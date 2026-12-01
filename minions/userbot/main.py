@@ -75,6 +75,7 @@ from minions.userbot.engines import stories
 from minions.userbot.engines import users
 from minions.userbot.engines.premium_emoji import PremiumMessage
 from minions.userbot.engines.premium_emoji import build_premium_message
+from minions.userbot.glue.aggregator import LEGACY_DRAFTS_FILE
 from minions.userbot.glue.aggregator import AggregatorDeps
 from minions.userbot.glue.aggregator import LinkAggregator
 from minions.userbot.glue.commands import CommandRouter
@@ -376,6 +377,7 @@ class Userbot:
                 field_keys=self._field_keys,
                 variety=self._variety,
                 mode=self.mode,
+                legacy_drafts=pdir / LEGACY_DRAFTS_FILE,
             )
         )
         # Link keeper: rewrites raw video links in the profile's channel to

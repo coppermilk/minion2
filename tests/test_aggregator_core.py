@@ -910,3 +910,122 @@ def test_a_yes_leaves_no_draft_behind_if_the_send_is_killed(
 
     assert answered is False
     assert chat.sent == []
+
+
+# --- the one-off import of PR #110's drafts.json ----------------------------
+
+
+def _legacy_record(draft: object) -> dict[str, object]:
+    """Return a draft as PR #110 wrote it into drafts.json (spans an array)."""
+    row = dict(
+        zip(poststate.DRAFT_COLUMNS, poststate.draft_row(draft), strict=True)  # type: ignore[arg-type]
+    )
+    row['spans'] = json.loads(str(row['spans']))
+    return row
+
+
+def _legacy_draft(tmp_path: Path) -> object:
+    """Make one real draft (with spans) in a scratch profile; return it."""
+
+    async def go() -> object:
+        agg = _approving(tmp_path / 'scratch', _Chat())
+        await _all_in(agg)
+        [draft] = agg.drafts.values()
+        return draft
+
+    (tmp_path / 'scratch').mkdir()
+    return asyncio.run(go())
+
+
+def _importing(tmp_path: Path, chat: _Chat) -> aggregator.LinkAggregator:
+    """Return an approving poster that knows where drafts.json lies."""
+    agg = _approving(tmp_path, chat)
+    agg.deps = dataclasses.replace(
+        agg.deps, legacy_drafts=tmp_path / aggregator.LEGACY_DRAFTS_FILE
+    )
+    return agg
+
+
+def test_old_drafts_json_moves_into_the_table_once(tmp_path: Path) -> None:
+    """The draft lands in the table, the file is set aside, a yes posts it."""
+    draft = _legacy_draft(tmp_path)
+    legacy = tmp_path / aggregator.LEGACY_DRAFTS_FILE
+    legacy.write_text(json.dumps([_legacy_record(draft)]), encoding='utf-8')
+
+    async def go() -> tuple[_Chat, aggregator.LinkAggregator]:
+        chat = _Chat()
+        agg = _importing(tmp_path, chat)
+        agg.restore()
+        [row] = agg.deps.store.rows_of('drafts')
+        got = poststate.draft_from_row(row)
+        assert (got.text, got.spans, got.thumb) == (
+            draft.text,  # type: ignore[attr-defined]
+            draft.spans,  # type: ignore[attr-defined]
+            draft.thumb,  # type: ignore[attr-defined]
+        )  # the post kept exactly as shown, emoji spans included
+        assert got.group.msg_ids == draft.group.msg_ids  # type: ignore[attr-defined]
+        await _all_in(agg)  # backfill re-reading the same messages
+        assert list(agg.drafts) == [draft.draft_id]  # type: ignore[attr-defined]
+        assert await agg.answer(_reply(YES, draft.draft_id))  # type: ignore[arg-type,attr-defined]
+        return chat, agg
+
+    chat, _ = asyncio.run(go())
+
+    assert not legacy.exists()
+    assert (tmp_path / 'drafts.json.imported').exists()
+    assert chat.sent == [CHANNEL]
+    assert chat.to(CHANNEL) == [draft.text]  # type: ignore[attr-defined]
+
+
+def test_a_second_import_of_the_same_file_doubles_nothing(
+    tmp_path: Path,
+) -> None:
+    """A kill after the save but before the rename: the file is read again."""
+    draft = _legacy_draft(tmp_path)
+    legacy = tmp_path / aggregator.LEGACY_DRAFTS_FILE
+    body = json.dumps([_legacy_record(draft)])
+    legacy.write_text(body, encoding='utf-8')
+    _importing(tmp_path, _Chat()).restore()
+    legacy.write_text(body, encoding='utf-8')  # as if never renamed
+
+    agg = _importing(tmp_path, _Chat())
+    agg.restore()
+
+    assert list(agg.drafts) == [draft.draft_id]  # type: ignore[attr-defined]
+    assert len(agg.deps.store.rows_of('drafts')) == 1
+    assert not legacy.exists()
+
+
+def test_a_draft_already_posted_is_not_imported(tmp_path: Path) -> None:
+    """Posted before the switch (#110 saved posted, then died): skip it."""
+    draft = _legacy_draft(tmp_path)
+    legacy = tmp_path / aggregator.LEGACY_DRAFTS_FILE
+    legacy.write_text(json.dumps([_legacy_record(draft)]), encoding='utf-8')
+    agg = _importing(tmp_path, _Chat())
+    agg.posted = [
+        Posted('Sketch', time.time(), {}, sorted(draft.group.msg_ids))  # type: ignore[attr-defined]
+    ]
+    agg._save()
+
+    agg = _importing(tmp_path, _Chat())
+    agg.restore()
+
+    assert not agg.drafts
+    assert not legacy.exists()
+
+
+@pytest.mark.parametrize('body', ['[]', None])
+def test_no_or_empty_drafts_json_changes_nothing(
+    tmp_path: Path, body: str | None
+) -> None:
+    """Nothing to carry: no rows, and the file (if any) stays where it is."""
+    legacy = tmp_path / aggregator.LEGACY_DRAFTS_FILE
+    if body is not None:
+        legacy.write_text(body, encoding='utf-8')
+
+    agg = _importing(tmp_path, _Chat())
+    agg.restore()
+
+    assert not agg.drafts
+    assert not list(agg.deps.store.rows_of('drafts'))
+    assert legacy.exists() is (body is not None)
