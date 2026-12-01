@@ -11,6 +11,7 @@ reaction side: ``on_posted``, called once per delivered post.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ from minions.userbot.core.models import Draft
 from minions.userbot.core.models import Group
 from minions.userbot.core.models import Item
 from minions.userbot.core.models import Posted
+from minions.userbot.core.poststate import draft_from_record
 from minions.userbot.core.poststate import draft_from_row
 from minions.userbot.core.poststate import draft_row
 from minions.userbot.core.poststate import pending_from_row
@@ -44,6 +46,7 @@ from minions.userbot.engines.premium_emoji import PremiumMessage
 if TYPE_CHECKING:
     from collections.abc import Awaitable
     from collections.abc import Callable
+    from pathlib import Path
 
     from minions.userbot.core import state
     from minions.userbot.core.humanize import Variety
@@ -68,6 +71,10 @@ ANNOUNCE_MARKS = 'announce:'
 ANSWER_TRIM = ' .!\n'
 
 
+# PR #110 kept drafts here, next to the poster's state; read once at start.
+LEGACY_DRAFTS_FILE = 'drafts.json'
+
+
 @dataclass(frozen=True)
 class AggregatorDeps:
     """Everything the poster may reach; nothing else is in scope."""
@@ -81,6 +88,8 @@ class AggregatorDeps:
     field_keys: tuple[str, ...]  # incoming JSON field names to read
     variety: Variety  # non-repeating picker for the post decoration
     mode: str = 'live'  # for the restore log only
+    # drafts.json of PR #110, read once into the table, then set aside.
+    legacy_drafts: Path | None = None
 
 
 @dataclass
@@ -621,6 +630,7 @@ class LinkAggregator:
         self._restore_posted()
         self._restore_drafts()
         self._restore_pending()
+        self._import_legacy_drafts()
         log.info(
             'restored %d pending, %d drafts, %d posted (%d dedup ids); '
             'mode=%s',
@@ -643,6 +653,53 @@ class LinkAggregator:
             draft = draft_from_row(row)
             self.drafts[draft.draft_id] = draft
         self._rebuild_ids()
+
+    def _import_legacy_drafts(self) -> None:
+        """Carry the drafts PR #110 kept in ``drafts.json`` into the table.
+
+        Their videos are already in the dedup set, so backfill would never
+        draft them again: dropped here, they would be lost without a word.
+        Runs after the whole restore, because ``_save`` rewrites all four
+        registers. Saved and flushed BEFORE the file is renamed: a kill in
+        between reads the file again next start, and the draft ids already in
+        the table are skipped, so nothing doubles. A draft whose messages are
+        already in the posted log went out before the switch and is skipped
+        too. The file is renamed to ``.imported``, never deleted. A broken
+        file is an error, as it was in #110: read as "no drafts", the drafts
+        would be lost all the same.
+        """
+        path = self.deps.legacy_drafts
+        if path is None or not path.exists():
+            return
+        raw = json.loads(path.read_text(encoding='utf-8'))
+        records = raw if isinstance(raw, list) else []
+        if not records:
+            return
+        added = self._adopt_legacy(records)
+        if added:
+            self._save()
+            self.deps.store.flush()
+            self._rebuild_ids()
+        path.rename(path.with_name(path.name + '.imported'))
+        log.info(
+            'imported %d of %d drafts from %s', added, len(records), path.name
+        )
+
+    def _adopt_legacy(self, records: list[object]) -> int:
+        """Take the old drafts not in the table nor posted; return how many."""
+        posted_ids = {i for p in self.posted for i in p.msg_ids}
+        added = 0
+        for record in records:
+            draft = (
+                draft_from_record(record) if isinstance(record, dict) else None
+            )
+            if draft is None or draft.draft_id in self.drafts:
+                continue
+            if draft.group.msg_ids & posted_ids:
+                continue
+            self.drafts[draft.draft_id] = draft
+            added += 1
+        return added
 
     def _restore_pending(self) -> None:
         """Load the groups still collecting platforms, and re-arm each."""

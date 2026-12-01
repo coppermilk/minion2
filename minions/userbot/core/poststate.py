@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import json
 from typing import TYPE_CHECKING
+from typing import Any
+from typing import Protocol
 
 from minion_core.richtext import Span
 from minions.userbot.core import codec
@@ -38,8 +40,26 @@ from minions.userbot.core.models import Posted
 
 if TYPE_CHECKING:
     import sqlite3
+    from collections.abc import Mapping
 
 SPAN_FIELDS = 4  # kind, at, length, ref
+DRAFT_COLUMNS = (
+    'draft_id',
+    'title',
+    'since',
+    'items',
+    'msg_ids',
+    'text',
+    'spans',
+    'thumb',
+)
+
+
+class Columns(Protocol):
+    """A row read by column name: a ``sqlite3.Row`` or a plain dict."""
+
+    def __getitem__(self, key: str, /) -> Any:  # noqa: ANN401 -- as sqlite3.Row
+        """Return one column's value."""
 
 
 def posted_row(post: Posted) -> tuple[object, ...]:
@@ -96,7 +116,7 @@ def _item(key: str, title: str, value: dict[str, object]) -> Item:
     )
 
 
-def pending_from_row(row: sqlite3.Row) -> Group:
+def pending_from_row(row: Columns) -> Group:
     """Rebuild a Group from its row in ``pending`` or ``drafts``.
 
     A draft carries its group in the same columns ``pending_row`` writes.
@@ -137,7 +157,7 @@ def draft_row(draft: Draft) -> tuple[object, ...]:
     )
 
 
-def draft_from_row(row: sqlite3.Row) -> Draft:
+def draft_from_row(row: Columns) -> Draft:
     """Rebuild a draft from its row in ``drafts``."""
     return Draft(
         draft_id=int(row['draft_id']),
@@ -150,6 +170,21 @@ def draft_from_row(row: sqlite3.Row) -> Draft:
         ),
         thumb=str(row['thumb']),
     )
+
+
+def draft_from_record(raw: Mapping[str, object]) -> Draft | None:
+    """Rebuild a draft from one record of the old ``drafts.json``.
+
+    PR #110 kept drafts in that file, not in the table; its records carry the
+    same columns a ``drafts`` row does, except ``spans``, which is an array
+    rather than JSON text. None when the record has no draft message id.
+    """
+    if codec.whole(raw.get('draft_id')) <= 0:
+        return None
+    spans = raw.get('spans')
+    columns = {name: raw.get(name) for name in DRAFT_COLUMNS}
+    columns['spans'] = spans if isinstance(spans, str) else json.dumps(spans)
+    return draft_from_row(columns)
 
 
 def _span(raw: object) -> Span | None:
