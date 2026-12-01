@@ -675,7 +675,7 @@ class _Chat(_Sender):
 
 
 def _approving(tmp_path: Path, chat: _Chat) -> aggregator.LinkAggregator:
-    """Return a poster with approval on, a real store and a drafts file."""
+    """Return a poster with approval on and a real store."""
     return aggregator.LinkAggregator(
         aggregator.AggregatorDeps(
             account=chat,  # type: ignore[arg-type]
@@ -686,7 +686,6 @@ def _approving(tmp_path: Path, chat: _Chat) -> aggregator.LinkAggregator:
             on_posted=_noop_posted,
             field_keys=tuple(CONSTS.fields.values()),
             variety=Variety(),
-            drafts=tmp_path / aggregator.DRAFTS_FILE,
         )
     )
 
@@ -849,7 +848,7 @@ def test_a_draft_survives_a_restart(tmp_path: Path) -> None:
 
     assert chat.sent == [CHANNEL]
     assert not agg.drafts
-    assert json.loads((tmp_path / aggregator.DRAFTS_FILE).read_text()) == []
+    assert not list(agg.deps.store.rows_of('drafts'))
 
 
 def test_without_approval_the_post_goes_straight_out(tmp_path: Path) -> None:
@@ -868,3 +867,40 @@ def test_without_approval_the_post_goes_straight_out(tmp_path: Path) -> None:
 
     assert chat.sent == [CHANNEL]
     assert chat.to(SOURCE) == []
+
+
+def test_a_yes_leaves_no_draft_behind_if_the_send_is_killed(
+    tmp_path: Path,
+) -> None:
+    """A kill mid-send leaves no draft the old yes publishes again.
+
+    The draft is off disk before the send, so the watchdog's ``os._exit``
+    between the send and the save cannot post the video twice.
+    """
+
+    class _Killed(_Chat):
+        async def send(self, target: int, text: object) -> int:
+            if target == CHANNEL:
+                raise SystemExit  # os._exit: nothing after this runs
+            return await super().send(target, text)
+
+    async def first() -> int:
+        chat = _Killed()
+        agg = _approving(tmp_path, chat)
+        await _all_in(agg)
+        [draft] = agg.drafts.values()
+        with pytest.raises(SystemExit):
+            await agg.answer(_reply(YES, draft.draft_id))  # type: ignore[arg-type]
+        return draft.draft_id
+
+    async def second(draft_id: int) -> tuple[_Chat, bool]:
+        chat = _Chat()
+        agg = _approving(tmp_path, chat)
+        agg.restore()
+        return chat, await agg.answer(_reply(YES, draft_id))  # type: ignore[arg-type]
+
+    draft_id = asyncio.run(first())
+    chat, answered = asyncio.run(second(draft_id))
+
+    assert answered is False
+    assert chat.sent == []
