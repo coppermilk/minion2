@@ -1319,8 +1319,17 @@ class StateStore:
     wrong one. It reads as though this service owned the file.
     """
 
-    conn: sqlite3.Connection
+    conn: _Conn
     service: str
+
+    def flush(self) -> None:
+        """Put held-back commits on disk now, before an irreversible act.
+
+        Coalescing (a Drive backup) holds commits for the next tick, so a
+        write that must survive a kill -- the draft taken off before its
+        send -- calls this instead of trusting the tick.
+        """
+        self.conn.flush()
 
     # --- per-peer rows ---------------------------------------------------
 

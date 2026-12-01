@@ -473,6 +473,7 @@ class LinkAggregator:
         """
         del self.drafts[draft.draft_id]
         self._save()
+        self.deps.store.flush()  # on disk even when a Drive backup coalesces
         message = PremiumMessage(draft.text, draft.spans)
         posts = await self._deliver_post(message, draft.thumb)
         if not posts:

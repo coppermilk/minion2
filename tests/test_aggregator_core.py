@@ -869,13 +869,15 @@ def test_without_approval_the_post_goes_straight_out(tmp_path: Path) -> None:
     assert chat.to(SOURCE) == []
 
 
+@pytest.mark.parametrize('backup', ['nas', 'drive'])
 def test_a_yes_leaves_no_draft_behind_if_the_send_is_killed(
-    tmp_path: Path,
+    tmp_path: Path, backup: str
 ) -> None:
     """A kill mid-send leaves no draft the old yes publishes again.
 
     The draft is off disk before the send, so the watchdog's ``os._exit``
-    between the send and the save cannot post the video twice.
+    between the send and the save cannot post the video twice -- also with
+    a Drive backup, whose connection holds commits until the next tick.
     """
 
     class _Killed(_Chat):
@@ -887,10 +889,14 @@ def test_a_yes_leaves_no_draft_behind_if_the_send_is_killed(
     async def first() -> int:
         chat = _Killed()
         agg = _approving(tmp_path, chat)
+        store = agg.deps.store
+        store.conn.set_coalesce(on=backup == 'drive')
         await _all_in(agg)
+        store.flush()  # the periodic tick: the draft is on disk
         [draft] = agg.drafts.values()
         with pytest.raises(SystemExit):
             await agg.answer(_reply(YES, draft.draft_id))  # type: ignore[arg-type]
+        store.conn.close()  # the kill: whatever is still held back is lost
         return draft.draft_id
 
     async def second(draft_id: int) -> tuple[_Chat, bool]:
