@@ -418,6 +418,19 @@ def _keeper(
     return worker.GridKeeper(deps)
 
 
+def test_the_keeper_ships_dry_while_posts_are_approved() -> None:
+    """A post the owner said yes to is not edited after it is out.
+
+    The owner's rule (29.11): publish once, rightly, and never edit it
+    100500 times. With ``engines.aggregator.approval`` on, a late network
+    re-drafts the post BEFORE the yes instead; after it the keeper only
+    logs what it would add.
+    """
+    poster = SETTINGS['engines']['aggregator']  # type: ignore[index]
+    assert poster['approval'] is True
+    assert PARAMS.mode == 'dry'
+
+
 def test_a_network_out_after_the_post_lands_within_two_hours(
     tmp_path: Path,
 ) -> None:
@@ -427,7 +440,6 @@ def test_a_network_out_after_the_post_lands_within_two_hours(
     wait, and it is well under two hours -- and a later tick edits nothing.
     """
     assert PARAMS.tick_sec <= 2 * HOUR
-    assert PARAMS.mode == 'on'
     post = _dated(_read(('tiktok',)), NOW)
     account = _Account({post.id: post})
     site = _Site(_feed({'tiktok': SHORT['tiktok']}))

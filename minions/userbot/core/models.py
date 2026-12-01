@@ -19,6 +19,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import asyncio
 
+    from minion_core.richtext import Span
+
 
 def iso(ts: float) -> str:
     """Return a unix timestamp as an ISO-8601 UTC string (second precision)."""
@@ -83,6 +85,10 @@ class Config:
     # source floods that the time window can miss.
     repost_guard: float
     repost_guard_count: int
+    # The owner signs off every post: a finished group goes to the source
+    # chat as a draft, and only a reply of yes publishes it -- once, exactly
+    # as drafted. Last, with a default, so positional Config(...) stays valid.
+    approval: bool = False
 
 
 @dataclass(frozen=True)
@@ -110,6 +116,22 @@ class Group:
     task: asyncio.Task[None] | None = None
     # Last, so positional Group(title, items, ...) calls are unchanged.
     username: str = ''  # the submitter, so groups never cross senders
+
+
+@dataclass(frozen=True)
+class Draft:
+    """A finished post waiting for the owner's answer in the source chat.
+
+    The post is kept as it was SHOWN -- text, spans, cover -- not as the
+    group it came from: what goes out on yes is what the owner read, never
+    a fresh render with another announce phrase or emoji.
+    """
+
+    draft_id: int  # the draft message in the source chat
+    group: Group
+    text: str
+    spans: tuple[Span, ...]
+    thumb: str
 
 
 @dataclass(frozen=True)
@@ -142,6 +164,23 @@ class Comment:
     # about a comment the rescan dug up from last week. 0 means the date was
     # unreadable, which reads as fresh.
     at: float = 0.0
+
+
+@dataclass(frozen=True)
+class Approval:
+    """The owner's answer words and the lines around a draft.
+
+    Non-ASCII, so it lives in the JSON (``texts.approval``), not here.
+    ``yes`` and ``no`` are whole replies, compared lowercased and trimmed.
+    """
+
+    yes: tuple[str, ...] = ()
+    no: tuple[str, ...] = ()
+    ask: str = ''  # under a fresh draft: how to answer it
+    posted: str = ''  # after yes went out; {title} and {posts}
+    declined: str = ''  # after no; {title}
+    stale: str = ''  # a yes/no to a draft that a newer one replaced
+    failed: str = ''  # yes, but nothing went out; the draft stays
 
 
 @dataclass(frozen=True)
@@ -222,3 +261,4 @@ class Consts:
     # Posts without links get none. Default = off, for the same positional
     # ``Consts(...)`` reason as above.
     footer: Footer = Footer()
+    approval: Approval = Approval()

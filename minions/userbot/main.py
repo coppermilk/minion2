@@ -75,6 +75,7 @@ from minions.userbot.engines import stories
 from minions.userbot.engines import users
 from minions.userbot.engines.premium_emoji import PremiumMessage
 from minions.userbot.engines.premium_emoji import build_premium_message
+from minions.userbot.glue.aggregator import DRAFTS_FILE
 from minions.userbot.glue.aggregator import AggregatorDeps
 from minions.userbot.glue.aggregator import LinkAggregator
 from minions.userbot.glue.commands import CommandRouter
@@ -376,6 +377,7 @@ class Userbot:
                 field_keys=self._field_keys,
                 variety=self._variety,
                 mode=self.mode,
+                drafts=pdir / DRAFTS_FILE,
             )
         )
         # Link keeper: rewrites raw video links in the profile's channel to
@@ -454,13 +456,21 @@ class Userbot:
             text
         ):
             return
-        if await self.router.nudge_unknown(msg, text):
+        if await self.router.nudge_unknown(msg, text) or await self._answer(
+            msg
+        ):
             return
         self.audience.record_message(msg)
         if self.reactions.params.enabled:
             self.comment_watch.on_message(msg)
         if msg.chat_id == self.config.source:
             await self.aggregator.on_message(msg)
+
+    async def _answer(self, msg: userchat.Msg) -> bool:
+        """Take the owner's yes/no to a draft in the source chat."""
+        if msg.chat_id != self.config.source:
+            return False
+        return await self.aggregator.answer(msg)
 
     async def _operator_command(self, msg: userchat.Msg, text: str) -> bool:
         """Run an operator-only command (the link keeper's), else False.

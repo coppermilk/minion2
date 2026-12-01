@@ -1204,7 +1204,7 @@ def _fill(db: Database) -> None:
 def _fill_poster(store: StateStore) -> None:
     """Save a poster block holding a post, a pending group and a refusal."""
     poster = object.__new__(aggregator.LinkAggregator)
-    poster.deps = SimpleNamespace(store=store)
+    poster.deps = SimpleNamespace(store=store, drafts=None)
     poster.posted = [Posted('Posted one', TAKE_AT, {'yt': 'u'}, [1])]
     poster.groups = [Group('Waiting one', {}, {2}, created_at=TAKE_AT)]
     poster.rejected = ['too long']
