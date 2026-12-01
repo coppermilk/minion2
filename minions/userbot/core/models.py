@@ -120,14 +120,14 @@ class Group:
 
 @dataclass(frozen=True)
 class Draft:
-    """A finished post waiting for the owner's answer in the source chat.
+    """A finished post waiting for the approver's answer on the board.
 
     The post is kept as it was SHOWN -- text, spans, cover -- not as the
-    group it came from: what goes out on yes is what the owner read, never
-    a fresh render with another announce phrase or emoji.
+    group it came from: what goes out on yes is what the approver read,
+    never a fresh render with another announce phrase or emoji.
     """
 
-    draft_id: int  # the draft message in the source chat
+    draft_id: int  # the draft's note on the team board
     group: Group
     text: str
     spans: tuple[Span, ...]
@@ -168,7 +168,7 @@ class Comment:
 
 @dataclass(frozen=True)
 class Approval:
-    """The owner's answer words and the lines around a draft.
+    """The approver's answer words and the lines around a draft.
 
     Non-ASCII, so it lives in the JSON (``texts.approval``), not here.
     ``yes`` and ``no`` are whole replies, compared lowercased and trimmed.
@@ -176,7 +176,8 @@ class Approval:
 
     yes: tuple[str, ...] = ()
     no: tuple[str, ...] = ()
-    ask: str = ''  # under a fresh draft: how to answer it
+    # the draft's board note; {title}, {thread}, {text}, {thumb}
+    board: str = ''
     posted: str = ''  # after yes went out; {title} and {posts}
     declined: str = ''  # after no; {title}
     stale: str = ''  # a yes/no to a draft that a newer one replaced
