@@ -16,9 +16,7 @@ import logging
 import time
 from dataclasses import dataclass
 from dataclasses import field
-from dataclasses import replace
 from typing import TYPE_CHECKING
-from typing import Any
 from typing import Protocol
 
 from minion_core.adapters import userchat
@@ -79,16 +77,16 @@ LEGACY_DRAFTS_FILE = 'drafts.json'
 
 
 class Reviewer(Protocol):
-    """Where drafts wait for the approver: the team board (glue/board)."""
+    """Where drafts wait for the approver: the site (glue/approvals)."""
 
-    async def post_draft(self, text: str, ref: str) -> int:
-        """Post a draft note; its id, 0 when it did not go."""
+    def write(self, body: dict[str, object]) -> None:
+        """Rewrite the outbox file with the drafts that wait."""
 
-    async def reply(self, note_id: int, text: str) -> None:
-        """Answer in a draft's thread."""
+    def published(self) -> list[review.Published]:
+        """Return the published records the last file carried."""
 
-    async def thread(self, note_id: int) -> dict[str, Any] | None:
-        """Return the draft's thread; {} when gone, None when unreadable."""
+    async def feed(self) -> review.Feed | None:
+        """Return the site's answers; None when unreadable."""
 
 
 @dataclass(frozen=True)
@@ -106,7 +104,7 @@ class AggregatorDeps:
     mode: str = 'live'  # for the restore log only
     # drafts.json of PR #110, read once into the table, then set aside.
     legacy_drafts: Path | None = None
-    # The board the drafts wait on (approval on), and its knobs.
+    # The site the drafts wait on (approval on), and its knobs.
     reviewer: Reviewer | None = None
     board: ReviewParams = field(default_factory=ReviewParams)
 
@@ -122,17 +120,15 @@ class LinkAggregator:
     rejected: list[str] = field(default_factory=list)
     # source ids already posted or drafted (the backfill dedup)
     processed_ids: set[int] = field(default_factory=set)
-    # Posts waiting for the approver's answer, by their board note id.
+    # Posts waiting for the approver's answer, by their draft number.
     drafts: dict[int, Draft] = field(default_factory=dict)
-    # Draft notes a newer draft of the same video replaced, still to be
-    # told so in their thread (this run only).
-    stale: set[int] = field(default_factory=set)
-    # When the board is read next (epoch); 0 = at the first poll.
+    # Drafts that went out on a yes, newest last (the outbox reports them).
+    published: list[review.Published] = field(default_factory=list)
+    # When the feed is read next (epoch); 0 = at the first poll.
     next_poll: float = 0.0
-    # Videos (their first-note ref) re-posted on the board this run: one
-    # redraft each, so a note the poster cannot recognise as its own does
-    # not post a new note -- waking the approver -- on every poll.
-    redrafted: set[str] = field(default_factory=set)
+    # The last draft number given out: a draft retired and redrafted in
+    # the same second must not get its old key (and its old yes) back.
+    last_draft_id: int = 0
 
     def cancel(self) -> None:
         """Cancel every in-flight group timeout (before a mode switch)."""
@@ -323,7 +319,7 @@ class LinkAggregator:
             )
             return None
         del self.drafts[draft.draft_id]
-        self.stale.add(draft.draft_id)
+        self._send_drafts()  # the old draft is no longer on offer
         group = draft.group
         self.groups.append(group)
         self._arm(group)  # the timeout is spent: it flushes right away
@@ -444,104 +440,83 @@ class LinkAggregator:
     async def _propose(
         self, group: Group, message: PremiumMessage, thumb: str
     ) -> None:
-        """Put the finished post on the board for the approver.
+        """Offer the finished post to the approver on the site.
 
         The draft is the post itself -- same text, emoji, links and cover
-        -- kept as shown, and posted as a note into the review thread.
-        Its source messages join the dedup set now, so a restart's
-        backfill does not collect the video again while it waits. No
-        board (no token yet, or down): the group waits for a later try.
+        -- kept as shown, and goes into the outbox file with every other
+        draft that waits. Its source messages join the dedup set now, so
+        a restart's backfill does not collect the video again while it
+        waits. No way to the site at all: the group waits for a later try.
         """
-        draft = Draft(0, group, message.text, tuple(message.spans), thumb)
-        draft_id = await self._post_draft(draft)
-        if not draft_id:
-            log.warning(
-                'draft for %r is not on the board; re-queueing', group.title
-            )
+        if self.deps.reviewer is None:
+            log.warning('review: no reviewer; re-queueing %r', group.title)
             self._requeue(group)
             return
-        self.drafts[draft_id] = replace(draft, draft_id=draft_id)
+        draft_id = review.next_draft_id(
+            time.time(), [*self.drafts, self.last_draft_id]
+        )
+        self.last_draft_id = draft_id
+        draft = Draft(
+            draft_id, group, message.text, tuple(message.spans), thumb
+        )
+        self.drafts[draft_id] = draft
         self._rebuild_ids()
         self._save()
+        self._send_drafts()
         log.info(
-            'draft %s for %r -- waiting for %s',
-            draft_id,
+            'draft %s for %r -- waiting for the site',
+            review.key_of(draft),
             group.title,
-            self.deps.board.approver,
         )
 
-    async def _post_draft(self, draft: Draft) -> int:
-        """Post one draft's note; its id, 0 when no way or it failed."""
+    def _send_drafts(self) -> None:
+        """Rewrite the outbox file; drafts over the site's limits wait."""
         reviewer = self.deps.reviewer
-        if reviewer is None or not self.deps.board.ready:
-            log.warning('review: no board (SITE_BOARD_TOKEN, review.*)')
-            return 0
-        board = self.deps.board
-        text = review.note_text(draft, self.deps.consts.approval, board.thread)
-        return await reviewer.post_draft(text, review.ref_of(draft))
+        if reviewer is None:
+            return
+        generated = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        body, left = review.outbox_body(
+            self.drafts.values(), self.published, generated
+        )
+        reviewer.write(body)
+        if left:
+            log.warning(
+                'review: %d draft(s) wait for room in the file: %s',
+                len(left),
+                ', '.join(left),
+            )
 
     async def poll(self, now: float) -> None:
-        """Read each draft's thread when due and act on the approver's word.
+        """Read the site's answers when due and act on each draft.
 
-        Only the approver's reply in the draft's OWN thread counts (see
-        ``core/review``). A note that is gone or not the poster's own -- a
-        draft id from the old chat flow among them -- is drafted anew,
-        and the answers under the old one count for nothing. A board that
-        does not answer ends the poll: one timeout per tick, not one per
-        draft.
+        Only the feed decides (see ``core/review``): a yes publishes the
+        draft once and only when the approved text is this draft's text;
+        a no drops it. A feed that cannot be read decides nothing.
         """
         reviewer = self.deps.reviewer
         if reviewer is None or now < self.next_poll:
             return
         self.next_poll = now + self.deps.board.poll_sec
-        for note_id in sorted(self.stale):
-            await reviewer.reply(note_id, self.deps.consts.approval.stale)
-        self.stale.clear()
+        feed = await reviewer.feed()
+        if feed is None:
+            return  # the site is down: next tick
         for draft in list(self.drafts.values()):
-            thread = await reviewer.thread(draft.draft_id)
-            if thread is None:
-                break  # the board is down: next tick
-            await self._judge(draft, thread)
+            await self._judge(draft, feed)
 
-    async def _judge(self, draft: Draft, thread: dict[str, Any]) -> None:
-        """Publish, decline or redraft one draft by its thread."""
-        board = self.deps.board
-        judge = review.Judge(
-            board.approver, board.poster, self.deps.consts.approval
-        )
-        found = review.verdict(thread, judge)
+    async def _judge(self, draft: Draft, feed: review.Feed) -> None:
+        """Publish or decline one draft by the feed; else it waits."""
+        found = review.verdict(feed, draft)
         if found == review.YES:
             await self._publish(draft)
         elif found == review.NO:
-            await self._decline(draft)
-        elif found == review.REDRAFT:
-            await self._redraft(draft)
-
-    async def _redraft(self, draft: Draft) -> None:
-        """Show the same post in a fresh note; the old id stops counting.
-
-        Once per video per run: a second redraft would mean the poster
-        does not recognise its own notes (a wrong ``review.poster``), and
-        posting again on every poll would flood the approver.
-        """
-        video = review.ref_of(replace(draft, draft_id=0))
-        if video in self.redrafted:
+            self._decline(draft)
+        elif found == review.MISMATCH:
             log.warning(
-                'draft %s for %r: note still not ours after a redraft; '
-                'check review.poster',
-                draft.draft_id,
+                'draft %s for %r: the approved text is not this draft; '
+                'not posting',
+                review.key_of(draft),
                 draft.group.title,
             )
-            return
-        draft_id = await self._post_draft(draft)
-        if not draft_id or draft_id == draft.draft_id:
-            return  # no board now, or the board gave the same note back
-        self.redrafted.add(video)
-        del self.drafts[draft.draft_id]
-        self.drafts[draft_id] = replace(draft, draft_id=draft_id)
-        self._rebuild_ids()
-        self._save()
-        log.info('draft %s re-posted as %s', draft.draft_id, draft_id)
 
     async def _publish(self, draft: Draft) -> None:
         """Post the draft exactly as it was shown, once.
@@ -550,50 +525,45 @@ class LinkAggregator:
         send, so a second poll while the first one is still sending finds
         nothing to post, and a kill mid-send cannot leave a draft that the
         old yes publishes again. After such a kill the video comes back
-        through backfill as a NEW draft, for the approver to judge.
-        Nothing delivered puts it back: the next poll tries again.
+        through backfill as a NEW draft (a new key), for the approver to
+        judge. Nothing delivered puts it back: the next poll tries again.
         """
         del self.drafts[draft.draft_id]
         self._save()
         self.deps.store.flush()  # on disk even when a Drive backup coalesces
         message = PremiumMessage(draft.text, draft.spans)
         posts = await self._deliver_post(message, draft.thumb)
-        words = self.deps.consts.approval
         if not posts:
             log.warning('approved %r did not go out', draft.group.title)
             self.drafts[draft.draft_id] = draft
             self._save()
-            await self._tell(draft.draft_id, words.failed)
             return
         self._record_posted(draft.group)
         self._save()
-        log.info('posted %r on approval', draft.group.title)
-        await self._tell(
-            draft.draft_id,
-            words.posted.replace('{title}', draft.group.title).replace(
-                '{posts}', ', '.join(str(p) for _, p in posts)
-            ),
+        self.published.append(
+            review.Published(
+                review.key_of(draft),
+                tuple(p for _, p in posts),
+                time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+            )
         )
+        del self.published[: -review.PUBLISHED_CAP]
+        self._send_drafts()
+        log.info('posted %r on approval', draft.group.title)
         for target, post_id in posts:
             await self.deps.on_posted(target, post_id)
 
-    async def _decline(self, draft: Draft) -> None:
+    def _decline(self, draft: Draft) -> None:
         """Drop the draft and reject the video: it is not collected again."""
         del self.drafts[draft.draft_id]
         self._reject(draft.group.title, draft.group.username)  # saves
         self._rebuild_ids()
-        log.info('draft %s for %r declined', draft.draft_id, draft.group.title)
-        await self._tell(
-            draft.draft_id,
-            self.deps.consts.approval.declined.replace(
-                '{title}', draft.group.title
-            ),
+        self._send_drafts()
+        log.info(
+            'draft %s for %r declined',
+            review.key_of(draft),
+            draft.group.title,
         )
-
-    async def _tell(self, note_id: int, text: str) -> None:
-        """Say what came of a draft in its thread; best effort."""
-        if self.deps.reviewer is not None:
-            await self.deps.reviewer.reply(note_id, text)
 
     def _rebuild_ids(self) -> None:
         """Rebuild the dedup set from the posted log and the open drafts."""
@@ -705,6 +675,9 @@ class LinkAggregator:
         self._restore_drafts()
         self._restore_pending()
         self._import_legacy_drafts()
+        if self.deps.config.approval and self.deps.reviewer is not None:
+            self.published = self.deps.reviewer.published()
+            self._send_drafts()  # the file matches the restored drafts
         log.info(
             'restored %d pending, %d drafts, %d posted (%d dedup ids); '
             'mode=%s',

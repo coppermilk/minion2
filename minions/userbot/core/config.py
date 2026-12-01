@@ -17,7 +17,6 @@ from pathlib import Path
 
 from minions.userbot.core import codec
 from minions.userbot.core.models import DEFAULT_FIELDS
-from minions.userbot.core.models import Approval
 from minions.userbot.core.models import Config
 from minions.userbot.core.models import Consts
 from minions.userbot.core.models import Emoji
@@ -89,26 +88,6 @@ def _footer(value: object) -> Footer:
         text=codec.text(raw.get('text')),
         label=codec.text(raw.get('label')),
         url=codec.text(raw.get('url')),
-    )
-
-
-def _approval(value: object) -> Approval:
-    """Read ``texts.approval``; the answer words are compared lowercased."""
-    raw = codec.table(value)
-
-    def words(key: str) -> tuple[str, ...]:
-        return tuple(
-            str(w).strip().lower() for w in codec.rows(raw.get(key)) if w
-        )
-
-    return Approval(
-        yes=words('yes'),
-        no=words('no'),
-        board=codec.text(raw.get('board')),
-        posted=codec.text(raw.get('posted')),
-        declined=codec.text(raw.get('declined')),
-        stale=codec.text(raw.get('stale')),
-        failed=codec.text(raw.get('failed')),
     )
 
 
@@ -323,7 +302,6 @@ def load_constants(path: Path) -> Consts:
             ' /'
         ),
         footer=_footer(post.get('footer')),
-        approval=_approval(texts.get('approval')),
     )
 
 
@@ -576,18 +554,13 @@ def _validate_config(config: Config) -> None:
 
 
 def load_review_params(settings: dict[str, object]) -> ReviewParams:
-    """Read ``engines.aggregator.review``; the token comes from the env.
+    """Read ``engines.aggregator.review``: the public answers feed.
 
-    ``SITE_BOARD_TOKEN`` is the poster's own role token on the site: the
-    board signs what it writes with that role. Missing, drafts wait.
+    No token: drafts go out as a file nas-update relays, and the answers
+    come back in a public feed (daetotyoma.com task 404).
     """
     raw = codec.table(codec.engine(settings, 'aggregator').get('review'))
     return ReviewParams(
-        url=codec.text(raw.get('url')),
-        thread=codec.whole(raw.get('thread')),
-        approver=codec.text(raw.get('approver')),
-        poster=codec.text(raw.get('poster')),
-        tags=codec.text(raw.get('tags')),
+        feed_url=codec.text(raw.get('feed_url')),
         poll_sec=codec.num(raw.get('poll_sec'), 300.0),
-        token=os.environ.get('SITE_BOARD_TOKEN', '').strip(),
     )

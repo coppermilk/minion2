@@ -1,194 +1,174 @@
 # Copyright (C) 2026 Artem Herych. All rights reserved.
 # Proprietary -- no use without the author's prior approval.
-"""The board review's pure rules (core/review) and the MCP reply unwrap."""
+"""The site review's pure rules (core/review) and its file and feed."""
 
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
+from typing import TYPE_CHECKING
 
 import pytest
 
-from minion_core.adapters import siteboard
+from minion_core.adapters import feed as feeds
 from minions.userbot.core import review
-from minions.userbot.core.models import Approval
 from minions.userbot.core.models import Draft
 from minions.userbot.core.models import Group
-from minions.userbot.glue import board
+from minions.userbot.core.models import Item
+from minions.userbot.glue import approvals
 
-YES = '\u0434\u0430'
-NO = '\u043d\u0435\u0442'
-WORDS = Approval(yes=(YES, 'ok'), no=(NO,), board='{title}|{text}|{thumb}')
-SHOWN = 'Sketch|post|-'
+if TYPE_CHECKING:
+    from pathlib import Path
 
-
-JUDGE = review.Judge('head', 'userbot', WORDS)
-# The draft note as the site's board returns it (shape of board.mjs shape()):
-# a root note, signed by the poster's role, not a person.
-NOTE = {
-    'id': 10,
-    'board': 'admin',
-    'kind': 'question',
-    'parent_id': None,
-    'text': SHOWN,
-    'tags': ['review'],
-    'role': 'userbot',
-    'human': False,
-    'created_at': '2026-12-01T12:00:00.000Z',
-}
+# A post as the poster renders it: blank lines and a trailing space are
+# part of the text the approver reads and the feed hands back.
+TEXT = 'Sketch  \n\n\u25b6 watch\n'
+URL = 'https://site.example/post-approvals.json'
 
 
-def _thread(*replies: dict[str, object]) -> dict[str, object]:
-    """Return a draft's thread: the poster's NOTE and the given replies."""
-    return {
-        'note': dict(NOTE),
-        'replies': [{'parent_id': 10, **r} for r in replies],
+def _draft(draft_id: int = 1764600000, text: str = TEXT) -> Draft:
+    """Return a draft of 'Sketch' from source messages 3 and 7."""
+    items = {
+        'tiktok': Item(
+            'tiktok', 'tiktok', 'Sketch', 'https://t.example/1', '', '30', 3
+        ),
+        'youtube': Item(
+            'youtube', 'youtube', 'Sketch', 'ftp://bad', '', '30', 7
+        ),
+    }
+    group = Group(title='Sketch', msg_ids={7, 3}, items=items)
+    return Draft(draft_id, group, text, (), 'https://i.example/c.jpg')
+
+
+def _feed(approved: dict[str, str], declined: list[str]) -> str:
+    """Return the site's /post-approvals.json for these answers."""
+    return json.dumps(
+        {
+            'version': 1,
+            'generated_at': '2026-12-01T17:00:00Z',
+            'approved': [
+                {'id': k, 'text': t, 'at': 'x'} for k, t in approved.items()
+            ],
+            'declined': declined,
+        }
+    )
+
+
+def test_the_key_is_the_first_message_and_the_draft_number() -> None:
+    """A newer draft of the same video has a new key."""
+    assert review.key_of(_draft()) == '3-1764600000'
+    assert review.key_of(_draft(1764600001)) != review.key_of(_draft())
+
+
+def test_a_draft_number_never_repeats() -> None:
+    """Two drafts in one second still get two numbers."""
+    now = 1764600000.7
+    assert review.next_draft_id(now, []) == int(now)
+    assert review.next_draft_id(now, [int(now)]) == int(now) + 1
+    late = 9_999_999_999
+    assert review.next_draft_id(now, [late]) == late + 1
+
+
+@pytest.mark.parametrize(
+    ('approved', 'declined', 'expected'),
+    [
+        ({'3-1764600000': TEXT}, [], review.YES),
+        ({'3-1764600000': TEXT.strip()}, [], review.MISMATCH),
+        ({'3-1764600000': 'other'}, [], review.MISMATCH),
+        ({}, ['3-1764600000'], review.NO),
+        ({'3-1': TEXT}, ['3-2'], review.WAIT),
+        ({}, [], review.WAIT),
+    ],
+)
+def test_only_a_yes_to_this_very_text_publishes(
+    approved: dict[str, str], declined: list[str], expected: str
+) -> None:
+    """Yes needs the key AND the text, character for character."""
+    feed = review.parse_feed(_feed(approved, declined))
+    assert review.verdict(feed, _draft()) == expected
+
+
+@pytest.mark.parametrize(
+    'raw', ['[]', '{"version": 2}', '{"approved": []}', 'not json']
+)
+def test_a_feed_that_is_not_the_sites_is_refused(raw: str) -> None:
+    """A wrong document is an error, never "nothing approved"."""
+    with pytest.raises(ValueError, match=r'.'):
+        review.parse_feed(raw)
+
+
+def test_the_outbox_carries_the_post_exactly_and_only_https() -> None:
+    """Text as is; links and cover only over https, as the site accepts."""
+    published = [review.Published('1-1', (812,), '2026-12-01T10:00:00Z')]
+    body, left = review.outbox_body([_draft()], published, 'now')
+    assert left == []
+    assert body == {
+        'v': 1,
+        'generated_at': 'now',
+        'drafts': [
+            {
+                'id': '3-1764600000',
+                'title': 'Sketch',
+                'text': TEXT,
+                'links': {'tiktok': 'https://t.example/1'},
+                'thumb': 'https://i.example/c.jpg',
+            }
+        ],
+        'published': [
+            {'id': '1-1', 'posts': [812], 'at': '2026-12-01T10:00:00Z'}
+        ],
     }
 
 
-def _by(
-    text: str, who: tuple[str, bool] = ('head', False), at: str = 'a'
-) -> dict[str, object]:
-    """Return one reply: its text, (role, human) and creation time."""
-    return {'text': text, 'role': who[0], 'human': who[1], 'created_at': at}
+def test_drafts_over_the_sites_limits_wait_oldest_first() -> None:
+    """Count, text and body limits: the newest wait for room, named."""
+    many = [_draft(n) for n in range(1, review.DRAFTS_CAP + 3)]
+    body, left = review.outbox_body(many, [], 'now')
+    assert len(body['drafts']) == review.DRAFTS_CAP  # type: ignore[arg-type]
+    assert left == ['3-11', '3-12']
+    too_long = _draft(5, 'x' * (review.TEXT_LIMIT + 1))
+    _, left = review.outbox_body([_draft(1), too_long], [], 'now')
+    assert left == ['3-5']
+    big = [_draft(n, 'y' * 4000) for n in range(1, 6)]
+    body, left = review.outbox_body(big, [], 'now')
+    assert review.js_length(body) <= review.BODY_LIMIT
+    assert left == ['3-4', '3-5']
 
 
-def _draft(draft_id: int = 0, text: str = 'post') -> Draft:
-    """Return a draft of 'Sketch' from source messages 3 and 7."""
-    return Draft(draft_id, Group(title='Sketch', msg_ids={7, 3}), text, (), '')
+def test_the_body_is_counted_as_the_site_counts_it() -> None:
+    """UTF-16 units: an emoji outside the BMP is two."""
+    assert review.js_length({'t': '\U0001f600'}) == len('{"t":""}') + 2
 
 
-def test_note_text_fills_the_template() -> None:
-    """The note shows the title, the post and the cover."""
-    assert review.note_text(_draft(), WORDS, 1309) == SHOWN
-    named = Approval(board='#{thread}')
-    assert review.note_text(_draft(), named, 1309) == '#1309'
+def test_the_file_and_its_published_records_survive(tmp_path: Path) -> None:
+    """The outbox file is written whole and its records read back."""
+    site = approvals.SiteApprovals(review.ReviewParams(URL), tmp_path)
+    published = [review.Published('3-1', (901, 902), 'at')]
+    body, _ = review.outbox_body([_draft()], published, 'now')
+    site.write(body)
+    raw = (tmp_path / review.OUTBOX_FILE).read_text('utf-8')
+    assert json.loads(raw) == body
+    assert site.published() == published
+    (tmp_path / review.OUTBOX_FILE).write_text('broken', 'utf-8')
+    assert site.published() == []
 
 
-@pytest.mark.parametrize(
-    ('reply', 'expected'),
-    [
-        (_by(f'{YES}!'), review.YES),
-        (_by(f'{NO}: later'), review.NO),
-        (_by('OK, go'), review.YES),
-        (_by(f'well {YES}'), review.WAIT),
-        (_by(YES, ('smm', False)), review.WAIT),
-        (_by(YES, ('head', True)), review.WAIT),
-    ],
-)
-def test_verdict_reads_the_approvers_first_word(
-    reply: dict[str, object], expected: str
+def test_an_unreadable_feed_decides_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only the approver's own first word decides."""
-    assert review.verdict(_thread(reply), JUDGE) == expected
+    """Down, refused or not the feed: None, so the drafts wait."""
+    site = approvals.SiteApprovals(review.ReviewParams(URL), tmp_path)
 
+    def down(url: str) -> str:
+        raise feeds.FeedUnreachableError(url)
 
-def test_the_first_decisive_reply_wins() -> None:
-    """An earlier no is not overturned by a later yes."""
-    thread = _thread(_by(YES, at='b'), _by(NO, at='a'))
-    assert review.verdict(thread, JUDGE) == review.NO
-
-
-def test_a_yes_in_a_reply_to_another_note_is_ignored() -> None:
-    """A reply under some other note is not this draft's answer."""
-    thread = _thread()
-    thread['replies'] = [{'parent_id': 99, **_by(YES)}]
-    assert review.verdict(thread, JUDGE) == review.WAIT
-
-
-@pytest.mark.parametrize(
-    'note',
-    [
-        None,
-        {**NOTE, 'role': 'smm'},  # another role's note
-        {**NOTE, 'human': True},  # a person's note
-        {**NOTE, 'parent_id': 7},  # a reply, not a root note
-    ],
-)
-def test_a_note_that_is_not_the_posters_root_is_redrafted(
-    note: dict[str, object] | None,
-) -> None:
-    """No note, or one the poster did not sign as a root, means anew."""
-    thread = {'note': note, 'replies': []} if note else {}
-    assert review.verdict(thread, JUDGE) == review.REDRAFT
-
-
-def test_the_note_text_does_not_decide() -> None:
-    """The server normalises text; a changed text is still the draft."""
-    thread = _thread(_by(YES))
-    thread['note'] = {**NOTE, 'text': 'normalised'}
-    assert review.verdict(thread, JUDGE) == review.YES
-
-
-def test_ref_names_the_video_and_text_and_the_note_it_replaces() -> None:
-    """Same draft, same ref; other text or a replaced note, another."""
-    fresh = review.ref_of(_draft())
-    assert fresh.startswith(f'{review.REF_PREFIX}3-')
-    assert review.ref_of(_draft(text='other')) != fresh
-    assert review.ref_of(_draft(55)) == f'{fresh}-r55'
-
-
-def test_ready_needs_every_part() -> None:
-    """Without the token there is no way to the board."""
-    full = review.ReviewParams('u', 1, 'head', 'bot', 't', 300, 'tok')
-    assert full.ready
-    assert not dataclasses.replace(full, token='').ready
-    assert not dataclasses.replace(full, poster='').ready
-
-
-def test_mcp_reply_unwraps_structured_content() -> None:
-    """The tool's JSON answer is its structuredContent."""
-    raw = json.dumps(
-        {'result': {'content': [], 'structuredContent': {'note': {'id': 5}}}}
-    ).encode()
-    assert siteboard._result('board', raw) == {'note': {'id': 5}}
-
-
-def test_mcp_tool_error_is_a_refusal() -> None:
-    """IsError is the site saying no, not the site being down."""
-    raw = json.dumps(
-        {
-            'result': {
-                'content': [{'type': 'text', 'text': 'no'}],
-                'isError': True,
-            }
-        }
-    ).encode()
-    with pytest.raises(siteboard.BoardRefusedError):
-        siteboard._result('board', raw)
-
-
-@pytest.mark.parametrize('raw', [b'<html>', b'{"error": {"message": "x"}}'])
-def test_mcp_garbage_is_unreachable_not_refused(raw: bytes) -> None:
-    """A page that is not JSON-RPC is a failure to reach, not a no."""
-    with pytest.raises(siteboard.BoardUnreachableError) as caught:
-        siteboard._result('board', raw)
-    assert not isinstance(caught.value, siteboard.BoardRefusedError)
-
-
-def test_a_draft_goes_to_the_board_as_a_root_note(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Contract: no parent, so the approver's reply lands under the draft.
-
-    The board flattens a reply to a reply into the thread's root
-    (daetotyoma.com workers/go/src/board.mjs), so a draft posted under the
-    review thread would never see its own answers.
-    """
-    calls: list[tuple[str, dict[str, object]]] = []
-
-    def call(
-        _endpoint: object, tool: str, arguments: dict[str, object]
-    ) -> dict[str, object]:
-        calls.append((tool, arguments))
-        return {'note': {'id': 42, 'parent_id': None}}
-
-    monkeypatch.setattr(siteboard, 'call', call)
-    params = review.ReviewParams('u', 1309, 'head', 'bot', 't', 300, 'tok')
-    got = asyncio.run(board.SiteBoard(params).post_draft('text', 'ref'))
-
-    assert got == 42  # noqa: PLR2004 -- the id the fake board gave
-    [(tool, arguments)] = calls
-    assert tool == 'board_post'
-    assert 'parent' not in arguments
+    monkeypatch.setattr(feeds, 'read', down)
+    assert asyncio.run(site.feed()) is None
+    monkeypatch.setattr(feeds, 'read', lambda _url: '{"version": 2}')
+    assert asyncio.run(site.feed()) is None
+    monkeypatch.setattr(feeds, 'read', lambda _url: _feed({'3-1': TEXT}, []))
+    got = asyncio.run(site.feed())
+    assert got is not None
+    assert got.approved == {'3-1': TEXT}
+    no_url = approvals.SiteApprovals(review.ReviewParams(), tmp_path)
+    assert asyncio.run(no_url.feed()) is None
