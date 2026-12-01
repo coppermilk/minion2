@@ -11,6 +11,7 @@ attributes the method under test touches -- no live client.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import time
 from types import SimpleNamespace
@@ -642,3 +643,228 @@ def test_a_complete_group_still_cancels_its_timeout(tmp_path: Path) -> None:
         return group
 
     assert asyncio.run(go()).task.cancelled()
+
+
+# --- the owner's yes before a post goes out (approval) --------------------
+
+SOURCE = -1  # _config()'s source chat: where drafts and answers live
+CHANNEL = -1002
+YES = '\u0434\u0430'  # the owner's word, Cyrillic (the file stays ASCII)
+NO = '\u043d\u0435\u0442'
+
+
+class _Chat(_Sender):
+    """A sender that also remembers WHERE each message went and its text."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.log: list[tuple[int, str, int]] = []
+
+    async def send(self, target: int, text: object) -> int:
+        """Record (chat, body, reply_to); the id is the running count."""
+        await asyncio.sleep(0)
+        body = getattr(text, 'body', '')
+        self.log.append((target, body, getattr(text, 'reply_to', 0)))
+        if target != SOURCE:
+            self.sent.append(target)
+        return 900 + len(self.log)
+
+    def to(self, chat: int) -> list[str]:
+        """Bodies sent to one chat, in order."""
+        return [body for target, body, _ in self.log if target == chat]
+
+
+def _approving(tmp_path: Path, chat: _Chat) -> aggregator.LinkAggregator:
+    """Return a poster with approval on, a real store and a drafts file."""
+    return aggregator.LinkAggregator(
+        aggregator.AggregatorDeps(
+            account=chat,  # type: ignore[arg-type]
+            config=_config(timeout=0.01, approval=True),
+            consts=CONSTS,
+            store=Database(tmp_path / DB_NAME).store('aggregator'),
+            targets=lambda: (CHANNEL,),
+            on_posted=_noop_posted,
+            field_keys=tuple(CONSTS.fields.values()),
+            variety=Variety(),
+            drafts=tmp_path / aggregator.DRAFTS_FILE,
+        )
+    )
+
+
+def _video(platform: str, msg_id: int, title: str = 'Sketch') -> object:
+    """Return the source chat's JSON about one platform of one video."""
+    names = CONSTS.fields
+    body = {
+        names['action']: CONSTS.action_value,
+        names['platform']: platform,
+        names['caption']: title,
+        names['link']: f'https://{platform}.example/{msg_id}',
+        names['duration']: '30',
+    }
+    return SimpleNamespace(
+        id=msg_id, chat_id=SOURCE, text=json.dumps(body), reply_to=0
+    )
+
+
+def _reply(word: str, to: int) -> object:
+    """Return the owner's answer, as a reply to message ``to``."""
+    return SimpleNamespace(id=5000, chat_id=SOURCE, text=word, reply_to=to)
+
+
+async def _all_in(agg: aggregator.LinkAggregator) -> None:
+    """Deliver every configured platform of one video."""
+    for n, platform in enumerate(agg.deps.config.platforms, start=1):
+        await agg.on_message(_video(platform, n))  # type: ignore[arg-type]
+
+
+def test_approval_words_ship_in_the_constants() -> None:
+    """Without a yes word nothing could ever publish."""
+    assert YES in CONSTS.approval.yes
+    assert NO in CONSTS.approval.no
+    assert CONSTS.approval.ask
+
+
+def test_a_finished_video_goes_to_the_owner_not_the_channel(
+    tmp_path: Path,
+) -> None:
+    """The draft is the post itself, in the source chat; the channel waits."""
+
+    async def go() -> tuple[_Chat, aggregator.LinkAggregator]:
+        chat = _Chat()
+        agg = _approving(tmp_path, chat)
+        await _all_in(agg)
+        return chat, agg
+
+    chat, agg = asyncio.run(go())
+
+    assert chat.sent == []
+    assert not agg.posted
+    [draft] = agg.drafts.values()
+    draft_body, ask = chat.to(SOURCE)
+    assert draft_body == draft.text
+    assert ask == CONSTS.approval.ask
+    assert chat.log[-1][2] == draft.draft_id  # the hint answers the draft
+
+
+def test_yes_publishes_exactly_the_draft_once(tmp_path: Path) -> None:
+    """What goes out is what was shown; a second yes posts nothing."""
+
+    async def go() -> tuple[_Chat, aggregator.LinkAggregator, str]:
+        chat = _Chat()
+        agg = _approving(tmp_path, chat)
+        await _all_in(agg)
+        [draft] = agg.drafts.values()
+        assert await agg.answer(_reply(f' {YES.title()}! ', draft.draft_id))  # type: ignore[arg-type]
+        assert await agg.answer(_reply(YES, draft.draft_id)) is False  # type: ignore[arg-type]
+        return chat, agg, draft.text
+
+    chat, agg, shown = asyncio.run(go())
+
+    assert chat.sent == [CHANNEL]
+    assert chat.to(CHANNEL) == [shown]
+    assert [p.title for p in agg.posted] == ['Sketch']
+    assert not agg.drafts
+
+
+def test_no_drops_the_video_for_good(tmp_path: Path) -> None:
+    """No post, and the same video arriving again is not drafted again."""
+
+    async def go() -> tuple[_Chat, aggregator.LinkAggregator]:
+        chat = _Chat()
+        agg = _approving(tmp_path, chat)
+        await _all_in(agg)
+        [draft] = agg.drafts.values()
+        assert await agg.answer(_reply(NO, draft.draft_id))  # type: ignore[arg-type]
+        await agg.on_message(_video('tiktok', 77))  # type: ignore[arg-type]
+        await asyncio.sleep(0.05)
+        return chat, agg
+
+    chat, agg = asyncio.run(go())
+
+    assert chat.sent == []
+    assert not agg.drafts
+    assert not agg.groups
+
+
+def test_talk_in_the_chat_is_not_an_answer(tmp_path: Path) -> None:
+    """Yes to some other message, or a sentence with yes in it, is talk."""
+
+    async def go() -> list[bool]:
+        chat = _Chat()
+        agg = _approving(tmp_path, chat)
+        await _all_in(agg)
+        [draft] = agg.drafts.values()
+        return [
+            await agg.answer(_reply(YES, 0)),  # type: ignore[arg-type]
+            await agg.answer(_reply(YES, 12345)),  # type: ignore[arg-type]
+            await agg.answer(_reply(f'{YES}, later', draft.draft_id)),  # type: ignore[arg-type]
+        ]
+
+    assert asyncio.run(go()) == [False, False, False]
+
+
+def test_a_network_before_the_yes_redrafts_the_post(tmp_path: Path) -> None:
+    """A late network makes a new, whole draft; the old one is retired."""
+
+    async def go() -> tuple[_Chat, aggregator.LinkAggregator, int]:
+        chat = _Chat()
+        agg = _approving(tmp_path, chat)
+        await agg.on_message(_video('tiktok', 1))  # type: ignore[arg-type]
+        await asyncio.sleep(0.05)  # the timeout drafts what arrived
+        [old] = agg.drafts.values()
+        await agg.on_message(_video('youtube', 2))  # type: ignore[arg-type]
+        await asyncio.sleep(0.05)
+        assert await agg.answer(_reply(YES, old.draft_id))  # type: ignore[arg-type]
+        return chat, agg, old.draft_id
+
+    chat, agg, old_id = asyncio.run(go())
+
+    [new] = agg.drafts.values()
+    assert new.draft_id != old_id
+    assert set(new.group.items) == {'tiktok', 'youtube'}
+    assert chat.sent == []  # the stale yes published nothing
+    assert chat.to(SOURCE)[-1] == CONSTS.approval.stale
+
+
+def test_a_draft_survives_a_restart(tmp_path: Path) -> None:
+    """After a restart the yes still works, and backfill does not redraft."""
+
+    async def first() -> int:
+        agg = _approving(tmp_path, _Chat())
+        await _all_in(agg)
+        [draft] = agg.drafts.values()
+        return draft.draft_id
+
+    async def second(draft_id: int) -> tuple[_Chat, aggregator.LinkAggregator]:
+        chat = _Chat()
+        agg = _approving(tmp_path, chat)
+        agg.restore()
+        await _all_in(agg)  # the backfill re-reading the same messages
+        assert list(agg.drafts) == [draft_id]
+        assert await agg.answer(_reply(YES, draft_id))  # type: ignore[arg-type]
+        return chat, agg
+
+    draft_id = asyncio.run(first())
+    chat, agg = asyncio.run(second(draft_id))
+
+    assert chat.sent == [CHANNEL]
+    assert not agg.drafts
+    assert json.loads((tmp_path / aggregator.DRAFTS_FILE).read_text()) == []
+
+
+def test_without_approval_the_post_goes_straight_out(tmp_path: Path) -> None:
+    """Approval off keeps the old behaviour: no draft, the channel at once."""
+
+    async def go() -> _Chat:
+        chat = _Chat()
+        agg = _approving(tmp_path, chat)
+        agg.deps = dataclasses.replace(
+            agg.deps, config=_config(timeout=0.01, approval=False)
+        )
+        await _all_in(agg)
+        return chat
+
+    chat = asyncio.run(go())
+
+    assert chat.sent == [CHANNEL]
+    assert chat.to(SOURCE) == []

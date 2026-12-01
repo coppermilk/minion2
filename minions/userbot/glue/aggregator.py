@@ -11,6 +11,7 @@ reaction side: ``on_posted``, called once per delivered post.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from dataclasses import field
 from typing import TYPE_CHECKING
 
 from minion_core.adapters import userchat
+from minion_core.kernel import atomic_write
 from minions.userbot.core.humanize import PhraseBag
 from minions.userbot.core.matching import action_ok
 from minions.userbot.core.matching import duration_seconds
@@ -26,9 +28,12 @@ from minions.userbot.core.matching import is_recent_repost
 from minions.userbot.core.matching import norm
 from minions.userbot.core.matching import parse_item
 from minions.userbot.core.matching import similar
+from minions.userbot.core.models import Draft
 from minions.userbot.core.models import Group
 from minions.userbot.core.models import Item
 from minions.userbot.core.models import Posted
+from minions.userbot.core.poststate import draft_from_record
+from minions.userbot.core.poststate import draft_record
 from minions.userbot.core.poststate import pending_from_row
 from minions.userbot.core.poststate import pending_row
 from minions.userbot.core.poststate import posted_from_row
@@ -36,16 +41,17 @@ from minions.userbot.core.poststate import posted_row
 from minions.userbot.core.render import compose
 from minions.userbot.core.render import youtube_thumb
 from minions.userbot.core.runtime import cancel
+from minions.userbot.engines.premium_emoji import PremiumMessage
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
     from collections.abc import Callable
+    from pathlib import Path
 
     from minions.userbot.core import state
     from minions.userbot.core.humanize import Variety
     from minions.userbot.core.models import Config
     from minions.userbot.core.models import Consts
-    from minions.userbot.engines.premium_emoji import PremiumMessage
 
 log = logging.getLogger('userbot')
 
@@ -61,6 +67,10 @@ REJECTED_CAP = 300
 # Dedup-mark prefix of the announce phrases already used this round (the
 # PhraseBag memory): one mark per used phrase, at most the pool's size.
 ANNOUNCE_MARKS = 'announce:'
+# The drafts waiting for the owner's answer, next to the poster's state.
+DRAFTS_FILE = 'drafts.json'
+# Characters trimmed off an answer before it is compared: "da!" is "da".
+ANSWER_TRIM = ' .!\n'
 
 
 @dataclass(frozen=True)
@@ -76,6 +86,7 @@ class AggregatorDeps:
     field_keys: tuple[str, ...]  # incoming JSON field names to read
     variety: Variety  # non-repeating picker for the post decoration
     mode: str = 'live'  # for the restore log only
+    drafts: Path | None = None  # drafts.json; None keeps drafts in memory
 
 
 @dataclass
@@ -87,8 +98,12 @@ class LinkAggregator:
     posted: list[Posted] = field(default_factory=list)
     # Normalized titles of videos dropped as too long, oldest first, capped.
     rejected: list[str] = field(default_factory=list)
-    # source ids already posted (the backfill dedup)
+    # source ids already posted or drafted (the backfill dedup)
     processed_ids: set[int] = field(default_factory=set)
+    # Posts waiting for the owner's answer, by their draft message id.
+    drafts: dict[int, Draft] = field(default_factory=dict)
+    # Draft ids a newer draft of the same video replaced (this run only).
+    stale: set[int] = field(default_factory=set)
 
     def cancel(self) -> None:
         """Cancel every in-flight group timeout (before a mode switch)."""
@@ -239,6 +254,9 @@ class LinkAggregator:
         group = self._match(item.title, item.username)
         if group is not None:
             return group
+        draft = self._draft_for(item.title, item.username)
+        if draft is not None:
+            return self._reopen(draft, item)
         if self._recently_posted(item.title):
             log.info(
                 'msg %s: %r already posted recently, not re-posting',
@@ -247,6 +265,46 @@ class LinkAggregator:
             )
             return None
         return self._start(item)
+
+    def _draft_for(self, title: str, username: str) -> Draft | None:
+        """Return THIS sender's draft with a similar-enough title, or None."""
+        norm_title = norm(title)
+        for draft in self.drafts.values():
+            if draft.group.username == username and (
+                similar(norm_title, norm(draft.group.title))
+                >= self.deps.config.threshold
+            ):
+                return draft
+        return None
+
+    def _reopen(self, draft: Draft, item: Item) -> Group | None:
+        """Take a draft back into the queue for a network that came late.
+
+        The owner has not answered yet, so the post is not out and can still
+        be whole: the old draft stops counting and the group, past its
+        timeout, flushes again at once -- into a new draft. A platform the
+        draft already has (a re-delivery) changes nothing.
+        """
+        if item.key in draft.group.items:
+            log.info(
+                'msg %s: %r is already in draft %s, skipping',
+                item.msg_id,
+                item.title,
+                draft.draft_id,
+            )
+            return None
+        del self.drafts[draft.draft_id]
+        self.stale.add(draft.draft_id)
+        group = draft.group
+        self.groups.append(group)
+        self._arm(group)  # the timeout is spent: it flushes right away
+        log.info(
+            'draft %s for %r reopened for %s',
+            draft.draft_id,
+            group.title,
+            item.platform,
+        )
+        return group
 
     def _recently_posted(self, title: str) -> bool:
         """Whether this video was already posted inside the re-post window.
@@ -327,19 +385,138 @@ class LinkAggregator:
             self.deps.variety,
             announce=self._announce(),
         )
-        posts = await self._deliver_post(message, youtube_thumb(group))
+        if self.deps.config.approval:
+            await self._propose(group, message, youtube_thumb(group))
+        else:
+            await self._post_now(group, message, youtube_thumb(group))
+
+    async def _post_now(
+        self, group: Group, message: PremiumMessage, thumb: str
+    ) -> None:
+        """Publish at once; record before react/watch (see ``_flush``)."""
+        posts = await self._deliver_post(message, thumb)
         if not posts:
             log.warning('post for %r did not go out; re-queueing', group.title)
-            group.created_at = time.time()  # a fresh timeout, not a tight loop
-            self.groups.append(group)
-            self._arm(group)
-            self._save()
+            self._requeue(group)
             return
         self._record_posted(group)  # commit BEFORE react/watch (see docstring)
         log.info('posted %r', group.title)
         self._save()
         for target, post_id in posts:
             await self.deps.on_posted(target, post_id)
+
+    def _requeue(self, group: Group) -> None:
+        """Put a group that did not go out back, on a fresh timeout."""
+        group.created_at = time.time()  # a fresh timeout, not a tight loop
+        self.groups.append(group)
+        self._arm(group)
+        self._save()
+
+    async def _propose(
+        self, group: Group, message: PremiumMessage, thumb: str
+    ) -> None:
+        """Show the finished post to the owner instead of publishing it.
+
+        The draft is the post itself -- same text, emoji, links and cover --
+        sent to the source chat, with one line under it saying how to
+        answer. Its source messages join the dedup set now, so a restart's
+        backfill does not collect the video again while it waits.
+        """
+        source = self.deps.config.source
+        draft_id = await self._send_post(source, message, thumb)
+        if not draft_id:
+            log.warning(
+                'draft for %r did not go out; re-queueing', group.title
+            )
+            self._requeue(group)
+            return
+        self.drafts[draft_id] = Draft(
+            draft_id, group, message.text, tuple(message.spans), thumb
+        )
+        self._rebuild_ids()
+        self._save()
+        log.info(
+            'draft %s for %r -- waiting for the owner', draft_id, group.title
+        )
+        ask = self.deps.consts.approval.ask
+        if ask:
+            await self.deps.account.send(
+                source, userchat.Text(ask, reply_to=draft_id)
+            )
+
+    async def answer(self, msg: userchat.Msg) -> bool:
+        """Act on the owner's yes or no to a draft; False when it is not one.
+
+        Only a reply to a draft counts, and only a whole answer word: "yes"
+        under any other message, or a sentence that contains it, is just
+        talk in the chat.
+        """
+        words = self.deps.consts.approval
+        reply = msg.text.strip(ANSWER_TRIM).lower()
+        if not msg.reply_to or reply not in (*words.yes, *words.no):
+            return False
+        draft = self.drafts.get(msg.reply_to)
+        if draft is None:
+            if msg.reply_to not in self.stale:
+                return False
+            await self._say(words.stale)
+            return True
+        if reply in words.yes:
+            await self._publish(draft)
+        else:
+            await self._decline(draft)
+        return True
+
+    async def _publish(self, draft: Draft) -> None:
+        """Post the draft exactly as it was shown, once.
+
+        It leaves the waiting list BEFORE the send, so a second yes that
+        arrives while the first one is still sending finds nothing to post.
+        Nothing delivered puts it back: the owner answers again later.
+        """
+        del self.drafts[draft.draft_id]
+        message = PremiumMessage(draft.text, draft.spans)
+        posts = await self._deliver_post(message, draft.thumb)
+        if not posts:
+            log.warning('approved %r did not go out', draft.group.title)
+            self.drafts[draft.draft_id] = draft
+            await self._say(self.deps.consts.approval.failed)
+            return
+        self._record_posted(draft.group)
+        self._save()
+        log.info('posted %r on approval', draft.group.title)
+        await self._say(
+            self.deps.consts.approval.posted.replace(
+                '{title}', draft.group.title
+            ).replace('{posts}', ', '.join(str(p) for _, p in posts))
+        )
+        for target, post_id in posts:
+            await self.deps.on_posted(target, post_id)
+
+    async def _decline(self, draft: Draft) -> None:
+        """Drop the draft and reject the video: it is not collected again."""
+        del self.drafts[draft.draft_id]
+        self._reject(draft.group.title, draft.group.username)  # saves
+        self._rebuild_ids()
+        log.info('draft %s for %r declined', draft.draft_id, draft.group.title)
+        await self._say(
+            self.deps.consts.approval.declined.replace(
+                '{title}', draft.group.title
+            )
+        )
+
+    async def _say(self, text: str) -> None:
+        """Send one plain line to the source chat; an empty text is silence."""
+        if text:
+            await self.deps.account.send(
+                self.deps.config.source, userchat.Text(text)
+            )
+
+    def _rebuild_ids(self) -> None:
+        """Rebuild the dedup set from the posted log and the open drafts."""
+        self.processed_ids = {i for p in self.posted for i in p.msg_ids} | {
+            i for d in self.drafts.values() for i in d.group.msg_ids
+        }
 
     def _record_posted(self, group: Group) -> None:
         """Append a readable posted record; rebuild the dedup id set."""
@@ -355,7 +532,7 @@ class LinkAggregator:
             )
         )
         del self.posted[:-POSTED_CAP]  # keep only the most recent POSTED_CAP
-        self.processed_ids = {i for p in self.posted for i in p.msg_ids}
+        self._rebuild_ids()
 
     async def backfill(self) -> None:
         """Scan recent source history for messages not yet processed."""
@@ -421,6 +598,12 @@ class LinkAggregator:
         store.set_rows('posted', [posted_row(p) for p in self.posted])
         store.set_rows('pending', [pending_row(g) for g in self.groups])
         store.set_rows('rejected', [(t,) for t in self.rejected])
+        if self.deps.drafts is not None:
+            body = [draft_record(d) for d in self.drafts.values()]
+            atomic_write(
+                self.deps.drafts,
+                json.dumps(body, ensure_ascii=False, indent=1).encode('utf-8'),
+            )
 
     def restore(self) -> None:
         """Reload saved state and re-arm timers (call once at startup).
@@ -434,10 +617,13 @@ class LinkAggregator:
         self.rejected = [str(r['title']) for r in store.rows_of('rejected')]
         del self.rejected[:-REJECTED_CAP]
         self._restore_posted()
+        self._restore_drafts()
         self._restore_pending()
         log.info(
-            'restored %d pending, %d posted (%d dedup ids); mode=%s',
+            'restored %d pending, %d drafts, %d posted (%d dedup ids); '
+            'mode=%s',
             len(self.groups),
+            len(self.drafts),
             len(self.posted),
             len(self.processed_ids),
             self.deps.mode,
@@ -447,7 +633,26 @@ class LinkAggregator:
         """Load the posted log and rebuild the dedup id set from it."""
         store = self.deps.store
         self.posted = [posted_from_row(r) for r in store.rows_of('posted')]
-        self.processed_ids = {i for p in self.posted for i in p.msg_ids}
+        self._rebuild_ids()
+
+    def _restore_drafts(self) -> None:
+        """Load the drafts still waiting for an answer.
+
+        A missing file is no drafts. A broken one is an error, as with the
+        store: read as "no drafts", it would let backfill collect and draft
+        those videos a second time.
+        """
+        path = self.deps.drafts
+        if path is None or not path.exists():
+            return
+        raw = json.loads(path.read_text(encoding='utf-8'))
+        for record in raw if isinstance(raw, list) else []:
+            draft = (
+                draft_from_record(record) if isinstance(record, dict) else None
+            )
+            if draft is not None:
+                self.drafts[draft.draft_id] = draft
+        self._rebuild_ids()
 
     def _restore_pending(self) -> None:
         """Load the groups still collecting platforms, and re-arm each."""

@@ -17,6 +17,7 @@ from pathlib import Path
 
 from minions.userbot.core import codec
 from minions.userbot.core.models import DEFAULT_FIELDS
+from minions.userbot.core.models import Approval
 from minions.userbot.core.models import Config
 from minions.userbot.core.models import Consts
 from minions.userbot.core.models import Emoji
@@ -87,6 +88,26 @@ def _footer(value: object) -> Footer:
         text=codec.text(raw.get('text')),
         label=codec.text(raw.get('label')),
         url=codec.text(raw.get('url')),
+    )
+
+
+def _approval(value: object) -> Approval:
+    """Read ``texts.approval``; the answer words are compared lowercased."""
+    raw = codec.table(value)
+
+    def words(key: str) -> tuple[str, ...]:
+        return tuple(
+            str(w).strip().lower() for w in codec.rows(raw.get(key)) if w
+        )
+
+    return Approval(
+        yes=words('yes'),
+        no=words('no'),
+        ask=codec.text(raw.get('ask')),
+        posted=codec.text(raw.get('posted')),
+        declined=codec.text(raw.get('declined')),
+        stale=codec.text(raw.get('stale')),
+        failed=codec.text(raw.get('failed')),
     )
 
 
@@ -301,6 +322,7 @@ def load_constants(path: Path) -> Consts:
             ' /'
         ),
         footer=_footer(post.get('footer')),
+        approval=_approval(texts.get('approval')),
     )
 
 
@@ -516,6 +538,8 @@ def load_config() -> Config:
             repost_guard_count=codec.whole(
                 poster.get('repost_guard_count'), 5
             ),
+            # A post goes out only after the owner's yes to its draft.
+            approval=poster.get('approval') is True,
         )
     except (TypeError, ValueError) as exc:
         msg = f'{CONSTANTS_FILE}: a numeric knob is not a number ({exc})'

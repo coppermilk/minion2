@@ -29,13 +29,19 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
+from minion_core.richtext import Span
 from minions.userbot.core import codec
+from minions.userbot.core.models import Draft
 from minions.userbot.core.models import Group
 from minions.userbot.core.models import Item
 from minions.userbot.core.models import Posted
 
 if TYPE_CHECKING:
     import sqlite3
+    from collections.abc import Callable
+    from collections.abc import Mapping
+
+SPAN_FIELDS = 4  # kind, at, length, ref
 
 
 def posted_row(post: Posted) -> tuple[object, ...]:
@@ -94,19 +100,77 @@ def _item(key: str, title: str, value: dict[str, object]) -> Item:
 
 def pending_from_row(row: sqlite3.Row) -> Group:
     """Rebuild a Group from its row in ``pending``."""
-    title = str(row['title'])
-    items = {
-        key: _item(key, title, codec.table(value))
-        for key, value in _table(row['items']).items()
+    return _group(row.__getitem__)
+
+
+def _group(column: Callable[[str], object]) -> Group:
+    """Rebuild a Group from the four columns ``pending_row`` writes.
+
+    ``column`` reads one column by name -- off a table row or a JSON
+    record alike, so a waiting group and a draft share one reader.
+    """
+    name = str(column('title'))
+    items, ids, since = column('items'), column('msg_ids'), column('since')
+    found = {
+        key: _item(key, name, codec.table(value))
+        for key, value in _table(items).items()
     }
     # The sender is the same across a group's items; take the first non-empty.
-    username = next((it.username for it in items.values() if it.username), '')
+    username = next((it.username for it in found.values() if it.username), '')
     return Group(
-        title=title,
+        title=name,
         username=username,
-        items=items,
-        msg_ids={codec.whole(i) for i in _list(row['msg_ids'])},
-        created_at=float(row['since']),
+        items=found,
+        msg_ids={codec.whole(i) for i in _list(ids)},
+        created_at=float(codec.num(since)),
+    )
+
+
+def draft_record(draft: Draft) -> dict[str, object]:
+    """Return a draft as one JSON object of ``drafts.json``.
+
+    The group rides as its ``pending`` columns, so a draft reads back with
+    the same code a waiting group does; the post is kept as shown.
+    """
+    title, since, items, ids = pending_row(draft.group)
+    return {
+        'draft_id': draft.draft_id,
+        'title': title,
+        'since': since,
+        'items': items,
+        'msg_ids': ids,
+        'text': draft.text,
+        'spans': [[s.kind, s.at, s.length, s.ref] for s in draft.spans],
+        'thumb': draft.thumb,
+    }
+
+
+def draft_from_record(raw: Mapping[str, object]) -> Draft | None:
+    """Rebuild a draft; None when the record has no draft message id."""
+    draft_id = codec.whole(raw.get('draft_id'))
+    if draft_id <= 0:
+        return None
+    return Draft(
+        draft_id=draft_id,
+        group=_group(raw.get),
+        text=codec.text(raw.get('text')),
+        spans=tuple(
+            span
+            for span in map(_span, codec.rows(raw.get('spans')))
+            if span is not None
+        ),
+        thumb=codec.text(raw.get('thumb')),
+    )
+
+
+def _span(raw: object) -> Span | None:
+    """Rebuild one span from its ``[kind, at, length, ref]`` row."""
+    values = codec.rows(raw)
+    if len(values) != SPAN_FIELDS:
+        return None
+    kind, at, length, ref = values
+    return Span(
+        codec.text(kind), codec.whole(at), codec.whole(length), codec.text(ref)
     )
 
 

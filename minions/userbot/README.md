@@ -106,6 +106,24 @@ one history read, no thread opened -- and rewrites
 site's inbox (kind `tg-comments`) when a count changes. A failed or empty
 read is a log line (`comments: ...`) and keeps the last file.
 
+**The owner's yes (`engines.aggregator.approval`, ships `true`).** A
+finished group -- every network in, or the timeout run out -- is not
+published: the post itself (same text, premium emoji, links and cover) goes
+to the source chat as a draft, with one line under it on how to answer.
+A reply to the draft with a word from `texts.approval.yes` publishes it
+once, exactly as shown (the draft keeps the rendered text and spans, so a
+yes never re-draws the announce phrase or the emoji); a word from `no`
+drops it and rejects the title, so the video's other messages are not
+collected again. Silence publishes nothing. Only a reply to a draft and a
+whole answer word count -- "yes" anywhere else is talk. A network that
+arrives before the answer reopens the draft: the group flushes again at
+once into a new, fuller draft, and a yes to the old one gets the `stale`
+line. Drafts live in `drafts.json` next to the poster's state, survive a
+restart, and their source messages are in the dedup set, so backfill does
+not draft a video twice. `false` posts at once, as before. While approval
+is on the grid keeper ships `dry`: a post the owner said yes to is not
+edited after it is out.
+
 **Announce phrase.** A post opens with the author handle, one phrase from
 `post.announce` and the love emoji. Phrases are drawn without replacement
 (`PhraseBag` in `core/humanize.py`): a used phrase does not come back until
@@ -307,7 +325,7 @@ post whose grid lacks a network the feed has, draws the grid again:
   the grid, or a network without an emoji -- the post is left (logged for
   the catch-up posts).
 - **Modes** (`engines.grid.mode`, a reviewed change of the constants):
-  `off`; `dry` logs `grid dry: post N + network`; `on` (ships) journals the
+  `off`; `dry` logs `grid dry: post N + network`; `on` journals the
   post to `grid_journal.jsonl` (text and Telegram's own entities, enough to
   undo by hand), edits it, and logs `grid: post N + network -> applied`.
   At most `per_tick` posts a tick, `pause_sec` (never under 10 s) apart.
@@ -333,6 +351,7 @@ of scalars and are the only part worth reading by eye.
   peers.db                     per-peer ledger + dedup marks, both engines
   cursors.json                 mood, session marks, daily counters, queues
   aggregator_state.json        the posted log + groups still collecting
+  drafts.json                  posts waiting for the owner's yes (approval)
   greeter_state.json           the admin-log cursor and DM budget
   comod.json                   who is on which shelf
   links.json                   link keeper: mode, history cursor, edits today
