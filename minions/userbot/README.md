@@ -79,7 +79,6 @@ the chats); **`aggregator_constants.json`** carries all behaviour and content.
 | `TELEGRAM_SESSION_FILE` | session-file base path override (`.session` appended) |
 | `AGGREGATOR_STATE_DIR` | state-dir override |
 | `DRIVE` | library root; session + state default to `<DRIVE>/bots/aggregator/` |
-| `SITE_BOARD_TOKEN` | the poster's role token on daetotyoma.com (role `userbot`): drafts go to the team board for approval; unset = drafts wait |
 
 > The on-disk data dir keeps its historical name `bots/aggregator/` (and the
 > `AGGREGATOR_STATE_DIR` env) so the live bot finds its session and state exactly
@@ -107,40 +106,40 @@ one history read, no thread opened -- and rewrites
 site's inbox (kind `tg-comments`) when a count changes. A failed or empty
 read is a log line (`comments: ...`) and keeps the last file.
 
-**The approver's yes on the team board (`engines.aggregator.approval`,
-ships `true`; `engines.aggregator.review`).** A finished group -- every
-network in, or the timeout run out -- is not published: the post itself
-(same text, premium emoji, links and cover) goes to the site's team board
-as a draft note (`texts.approval.board`): a ROOT `question` with
-`review.tags`, which wake the approver role, naming thread `review.thread`
-in its text. Root, not a reply: the board keeps replies one level deep, so
-an answer under a draft posted as a reply would land in the review thread
-instead of the draft's own. The poster
-writes there with its OWN role token (`SITE_BOARD_TOKEN`) through the
-site's MCP endpoint (`review.url`, `minion_core/adapters/siteboard.py`) and
-reads each draft's thread every `review.poll_sec`. Only a reply under that
-very note, signed by the server as `review.approver` (not a person:
-`human` false), counts: its first word from `texts.approval.yes` publishes
-the draft once, exactly as shown (the draft keeps the rendered text and
-spans); a word from `no` ("no: reason") drops it and rejects the title, so
-the video's other messages are not collected again. Silence publishes
-nothing; a "yes" from another role, a person, under another draft, or
-inside a sentence is talk (`core/review.py`). The draft's note must be the
-poster's own root note, by the server's signature (`review.poster`, not a
-person) -- never by its text, which the server normalises. A note that is
-gone or not the poster's (a draft id of the old chat flow among them) is
-posted anew, once per video per run, and its old answers count for
-nothing. A board that does not answer ends the poll until the next tick. What came of a draft
-(`posted`, `declined`, `failed`) is the poster's reply in its thread. A
-network that arrives before the answer reopens the draft: the group
-flushes again at once into a new, fuller draft, and the old thread gets
-the `stale` line. No token or no board: the group waits and retries on its
-timeout. Drafts are the poster's fourth register (`drafts` in `userbot.db`,
-saved in one commit with `posted`, `pending` and `rejected`), survive a
-restart, and their source messages are in the dedup set, so backfill does
-not draft a video twice. `false` posts at once, as before. While approval
-is on the grid keeper ships `dry`: an approved post is not edited after it
-is out.
+**The approver's yes on the site (`engines.aggregator.approval`, ships
+`true`; `engines.aggregator.review`).** A finished group -- every network
+in, or the timeout run out -- is not published: the post itself (same
+text, premium emoji, links and cover) becomes a draft. No board and no
+token (daetotyoma.com task 404): every draft that waits goes into
+`outbox/post-drafts.json` (`core/review.py`, `glue/approvals.py`) as
+`{v, generated_at, drafts: [{id, title, text, links, thumb}], published:
+[{id, posts, at}]}`. nas-update relays the file to the site's inbox (kind
+`post-drafts`) when it changes. A draft's key `id` is
+`<first source message>-<draft number>`; a newer draft of the same video
+gets a new number. The approver (`audience-head`, or the owner) answers
+on the site with its `post_approve` command. The poster reads the answers
+from the public feed `review.feed_url` (`/post-approvals.json`) every
+`review.poll_sec`. A draft is published once, and only when its key is in
+`approved` AND the text there is the draft's own text, character for
+character (the draft keeps the rendered text and spans; a yes to any
+other text under its key publishes nothing and is logged). A key in
+`declined` drops the draft and rejects the title, so the video's other
+messages are not collected again. Silence publishes nothing. A feed that
+cannot be read decides nothing until the next tick. A published draft
+leaves the file and is listed under `published` with its channel post ids
+(the last 20, read back from the file after a restart). The file holds
+the site's limits: 10 drafts, 4096 characters of text, 16000 UTF-16 units
+in all. Drafts over them wait, oldest first, and are named in the log. A
+network that arrives before the answer reopens the draft: it leaves the
+file, and the group flushes again at once into a new, fuller draft under
+a new key, which the old yes does not fit. Drafts are the poster's fourth
+register (`drafts` in `userbot.db`, saved in one commit with `posted`,
+`pending` and `rejected`), survive a restart, and their source messages
+are in the dedup set, so backfill does not draft a video twice. The draft
+leaves the register before the send, so a kill mid-send cannot publish it
+twice: the video comes back as a new draft. `false` posts at once, as
+before. While approval is on the grid keeper ships `dry`: an approved post
+is not edited after it is out.
 
 **Announce phrase.** A post opens with the author handle, one phrase from
 `post.announce` and the love emoji. Phrases are drawn without replacement

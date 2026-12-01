@@ -120,14 +120,14 @@ class Group:
 
 @dataclass(frozen=True)
 class Draft:
-    """A finished post waiting for the approver's answer on the board.
+    """A finished post waiting for the approver's answer on the site.
 
     The post is kept as it was SHOWN -- text, spans, cover -- not as the
     group it came from: what goes out on yes is what the approver read,
     never a fresh render with another announce phrase or emoji.
     """
 
-    draft_id: int  # the draft's note on the team board
+    draft_id: int  # the draft's number (its key on the site: core/review)
     group: Group
     text: str
     spans: tuple[Span, ...]
@@ -164,24 +164,6 @@ class Comment:
     # about a comment the rescan dug up from last week. 0 means the date was
     # unreadable, which reads as fresh.
     at: float = 0.0
-
-
-@dataclass(frozen=True)
-class Approval:
-    """The approver's answer words and the lines around a draft.
-
-    Non-ASCII, so it lives in the JSON (``texts.approval``), not here.
-    ``yes`` and ``no`` are whole replies, compared lowercased and trimmed.
-    """
-
-    yes: tuple[str, ...] = ()
-    no: tuple[str, ...] = ()
-    # the draft's board note; {title}, {thread}, {text}, {thumb}
-    board: str = ''
-    posted: str = ''  # after yes went out; {title} and {posts}
-    declined: str = ''  # after no; {title}
-    stale: str = ''  # a yes/no to a draft that a newer one replaced
-    failed: str = ''  # yes, but nothing went out; the draft stays
 
 
 @dataclass(frozen=True)
@@ -262,4 +244,3 @@ class Consts:
     # Posts without links get none. Default = off, for the same positional
     # ``Consts(...)`` reason as above.
     footer: Footer = Footer()
-    approval: Approval = Approval()

@@ -79,7 +79,7 @@ from minions.userbot.engines.premium_emoji import build_premium_message
 from minions.userbot.glue.aggregator import LEGACY_DRAFTS_FILE
 from minions.userbot.glue.aggregator import AggregatorDeps
 from minions.userbot.glue.aggregator import LinkAggregator
-from minions.userbot.glue.board import SiteBoard
+from minions.userbot.glue.approvals import SiteApprovals
 from minions.userbot.glue.commands import CommandRouter
 from minions.userbot.glue.comments import CommentCounter
 from minions.userbot.glue.comments import CounterDeps
@@ -368,7 +368,7 @@ class Userbot:
                 self.audience.note_membership,
             ),
         )
-        # Drafts wait on the site's team board for the approver role.
+        # Drafts wait for the approver on the site: a file out, a feed in.
         review_params = load_review_params(self.settings)
         self.aggregator = LinkAggregator(
             AggregatorDeps(
@@ -382,7 +382,7 @@ class Userbot:
                 variety=self._variety,
                 mode=self.mode,
                 legacy_drafts=pdir / LEGACY_DRAFTS_FILE,
-                reviewer=SiteBoard(review_params),
+                reviewer=SiteApprovals(review_params, pdir / OUTBOX_DIR),
                 board=review_params,
             )
         )

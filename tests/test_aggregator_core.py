@@ -646,23 +646,12 @@ def test_a_complete_group_still_cancels_its_timeout(tmp_path: Path) -> None:
     assert asyncio.run(go()).task.cancelled()
 
 
-# --- the approver's yes on the board before a post goes out (approval) ----
+# --- the approver's yes on the site before a post goes out (approval) -----
 
 SOURCE = -1  # _config()'s source chat: where the per-platform JSON arrives
 CHANNEL = -1002
-YES = '\u0434\u0430'  # the approver's word, Cyrillic (the file stays ASCII)
-NO = '\u043d\u0435\u0442'
-APPROVER = 'audience-head'
-HEAD = (APPROVER, False)  # (role, human): the approver role's own reply
-BOT = ('userbot', False)
 REVIEW = review.ReviewParams(
-    url='https://site.example/mcp',
-    thread=1309,
-    approver=APPROVER,
-    poster=BOT[0],
-    tags='review',
-    poll_sec=300,
-    token='t',
+    feed_url='https://site.example/post-approvals.json', poll_sec=300
 )
 
 
@@ -687,88 +676,59 @@ class _Chat(_Sender):
         return [body for target, body, _ in self.log if target == chat]
 
 
-class _Board:
-    """The team board as the poster sees it: notes, refs, replies.
+class _Site:
+    """The site as the poster sees it: the outbox file and the feed.
 
-    Shaped like the site's server (workers/go/src/board.mjs): a reply to a
-    reply lands under the thread's root, so threads are one level deep.
+    Shaped like daetotyoma.com: the approver's yes stores a COPY of the
+    text the file carried at that moment (workers/go/src/postreview.mjs),
+    and the feed hands that copy back.
     """
 
     def __init__(self) -> None:
-        self.notes: dict[int, dict[str, object]] = {}
-        self.refs: dict[str, int] = {}
-        self.replies: dict[int, list[dict[str, object]]] = {}
+        self.files: list[dict[str, object]] = []
+        self.approved: dict[str, str] = {}
+        self.declined: set[str] = set()
         self.down = False
-        self.next_id = 2000
         self.reads = 0
 
-    def _new(self, parent: int | None, text: str, by: tuple[str, bool]) -> int:
-        """Add a note (a reply goes to its thread's root); return its id."""
-        role, human = by
-        if parent is not None:
-            above = self.notes.get(parent, {}).get('parent_id')
-            parent = above if isinstance(above, int) else parent
-        self.next_id += 1
-        note = {
-            'id': self.next_id,
-            'parent_id': parent,
-            'text': text,
-            'role': role,
-            'human': human,
-            'created_at': f'2026-12-01T12:{self.next_id % 60:02d}:00Z',
-        }
-        self.notes[self.next_id] = note
-        if parent is not None:
-            self.replies.setdefault(parent, []).append(note)
-        return self.next_id
+    def write(self, body: dict[str, object]) -> None:
+        """Keep every file the poster wrote, as nas-update would relay it."""
+        self.files.append(json.loads(json.dumps(body)))
 
-    async def post_draft(self, text: str, ref: str) -> int:
-        """Post a draft note; a known ref gives the same note back."""
-        await asyncio.sleep(0)
-        if self.down:
-            return 0
-        if ref not in self.refs:
-            self.refs[ref] = self._new(None, text, BOT)
-        return self.refs[ref]
+    def published(self) -> list[review.Published]:
+        """Return the published records of the last file."""
+        last = self.files[-1] if self.files else {}
+        return [
+            review.Published(p['id'], tuple(p['posts']), p['at'])
+            for p in last.get('published', [])  # type: ignore[union-attr]
+        ]
 
-    async def reply(self, note_id: int, text: str) -> None:
-        """Add the poster's line to a draft's thread."""
-        await asyncio.sleep(0)
-        if not self.down:
-            self._new(note_id, text, BOT)
-
-    async def thread(self, note_id: int) -> dict[str, object] | None:
-        """Return the note and its replies; {} when there is none."""
+    async def feed(self) -> review.Feed | None:
+        """Return the answers; None when the site is down."""
         await asyncio.sleep(0)
         self.reads += 1
         if self.down:
             return None
-        if note_id not in self.notes:
-            return {}
-        return {
-            'note': self.notes[note_id],
-            'replies': list(self.replies.get(note_id, [])),
-        }
+        return review.Feed(dict(self.approved), frozenset(self.declined))
 
-    def answer(
-        self, note_id: int, text: str, by: tuple[str, bool] = HEAD
-    ) -> None:
-        """Reply in a draft's thread as ``by`` (role, human)."""
-        self._new(note_id, text, by)
+    def drafts(self) -> list[dict[str, object]]:
+        """Return the drafts the last file offers."""
+        return list(self.files[-1]['drafts']) if self.files else []  # type: ignore[arg-type]
 
-    def said(self, note_id: int) -> list[str]:
-        """Return what the poster replied in a draft's thread."""
-        return [
-            str(r['text'])
-            for r in self.replies.get(note_id, [])
-            if r['role'] == 'userbot'
-        ]
+    def yes(self, key: str) -> None:
+        """Say yes to a draft of the LAST file (its text copied)."""
+        [draft] = [d for d in self.drafts() if d['id'] == key]
+        self.approved[key] = str(draft['text'])
+
+    def no(self, key: str) -> None:
+        """Say no to a draft."""
+        self.declined.add(key)
 
 
 def _approving(
-    tmp_path: Path, chat: _Chat, board: _Board | None = None
+    tmp_path: Path, chat: _Chat, site: _Site | None = None
 ) -> aggregator.LinkAggregator:
-    """Return a poster with approval on, a real store and a fake board."""
+    """Return a poster with approval on, a real store and a fake site."""
     return aggregator.LinkAggregator(
         aggregator.AggregatorDeps(
             account=chat,  # type: ignore[arg-type]
@@ -779,7 +739,7 @@ def _approving(
             on_posted=_noop_posted,
             field_keys=tuple(CONSTS.fields.values()),
             variety=Variety(),
-            reviewer=board if board is not None else _Board(),
+            reviewer=site if site is not None else _Site(),
             board=REVIEW,
         )
     )
@@ -807,38 +767,35 @@ async def _all_in(agg: aggregator.LinkAggregator) -> None:
 
 
 async def _poll(agg: aggregator.LinkAggregator) -> None:
-    """One poll of the board, due now whatever the last one was."""
+    """One poll of the feed, due now whatever the last one was."""
     agg.next_poll = 0.0
     await agg.poll(time.time())
 
 
-def _board(agg: aggregator.LinkAggregator) -> _Board:
-    """Return the fake board a test poster was built with."""
-    board = agg.deps.reviewer
-    assert isinstance(board, _Board)
-    return board
+def _site(agg: aggregator.LinkAggregator) -> _Site:
+    """Return the fake site a test poster was built with."""
+    site = agg.deps.reviewer
+    assert isinstance(site, _Site)
+    return site
 
 
-def test_approval_words_ship_in_the_constants() -> None:
-    """Without a yes word nothing could ever publish."""
-    assert YES in CONSTS.approval.yes
-    assert NO in CONSTS.approval.no
-    assert '{text}' in CONSTS.approval.board
+def _key(agg: aggregator.LinkAggregator) -> str:
+    """Return the key of the one draft that waits."""
+    [draft] = agg.drafts.values()
+    return review.key_of(draft)
 
 
-def test_review_ships_configured_for_the_board() -> None:
-    """The constants name the thread, the approver and the MCP endpoint."""
+def test_review_ships_configured_for_the_site_feed() -> None:
+    """The constants name the public feed; no token, no board."""
     params = config.load_review_params(config.read_json(config.CONSTANTS_PATH))
-    assert params.url.endswith('/mcp')
-    assert params.thread > 0
-    assert params.approver == APPROVER
-    assert f'\u0434\u043b\u044f-{APPROVER}' in params.tags.split(',')
+    assert params.feed_url == 'https://daetotyoma.com/post-approvals.json'
+    assert params.ready
 
 
-def test_a_finished_video_goes_to_the_board_not_the_channel(
+def test_a_finished_video_goes_to_the_outbox_not_the_channel(
     tmp_path: Path,
 ) -> None:
-    """The draft note is the post itself; neither chat hears a word."""
+    """The draft in the file is the post itself; neither chat hears a word."""
 
     async def go() -> tuple[_Chat, aggregator.LinkAggregator]:
         chat = _Chat()
@@ -851,33 +808,70 @@ def test_a_finished_video_goes_to_the_board_not_the_channel(
     assert chat.log == []
     assert not agg.posted
     [draft] = agg.drafts.values()
-    note = _board(agg).notes[draft.draft_id]
-    assert note['parent_id'] is None  # a root note: its replies are its own
-    assert f'#{REVIEW.thread}' in str(note['text'])
-    assert draft.text in str(note['text'])
+    [shown] = _site(agg).drafts()
+    assert shown['id'] == review.key_of(draft)
+    assert shown['text'] == draft.text
+    assert shown['title'] == 'Sketch'
 
 
 def test_yes_publishes_exactly_the_draft_once(tmp_path: Path) -> None:
     """What goes out is what was shown; the next poll posts nothing more."""
 
-    async def go() -> tuple[_Chat, aggregator.LinkAggregator, int, str]:
+    async def go() -> tuple[_Chat, aggregator.LinkAggregator, str, str]:
         chat = _Chat()
         agg = _approving(tmp_path, chat)
         await _all_in(agg)
         [draft] = agg.drafts.values()
-        _board(agg).answer(draft.draft_id, f' {YES.title()}! ')
+        _site(agg).yes(review.key_of(draft))
         await _poll(agg)
         await _poll(agg)
-        return chat, agg, draft.draft_id, draft.text
+        return chat, agg, review.key_of(draft), draft.text
 
-    chat, agg, note_id, shown = asyncio.run(go())
+    chat, agg, key, shown = asyncio.run(go())
 
     assert chat.sent == [CHANNEL]
     assert chat.to(CHANNEL) == [shown]
     assert [p.title for p in agg.posted] == ['Sketch']
     assert not agg.drafts
-    [said] = _board(agg).said(note_id)
-    assert 'Sketch' in said
+    last = _site(agg).files[-1]
+    assert last['drafts'] == []
+    assert [p['id'] for p in last['published']] == [key]  # type: ignore[union-attr]
+
+
+def test_without_a_yes_nothing_goes_out(tmp_path: Path) -> None:
+    """Silence and an empty feed publish nothing; the draft waits."""
+
+    async def go() -> tuple[_Chat, aggregator.LinkAggregator]:
+        chat = _Chat()
+        agg = _approving(tmp_path, chat)
+        await _all_in(agg)
+        await _poll(agg)
+        await _poll(agg)
+        return chat, agg
+
+    chat, agg = asyncio.run(go())
+
+    assert chat.sent == []
+    assert len(agg.drafts) == 1
+
+
+def test_a_yes_to_another_text_under_this_key_publishes_nothing(
+    tmp_path: Path,
+) -> None:
+    """The inbox can be written by others: only our own text goes out."""
+
+    async def go() -> tuple[_Chat, aggregator.LinkAggregator]:
+        chat = _Chat()
+        agg = _approving(tmp_path, chat)
+        await _all_in(agg)
+        _site(agg).approved[_key(agg)] = 'someone else s text'
+        await _poll(agg)
+        return chat, agg
+
+    chat, agg = asyncio.run(go())
+
+    assert chat.sent == []
+    assert len(agg.drafts) == 1
 
 
 def test_no_drops_the_video_for_good(tmp_path: Path) -> None:
@@ -887,8 +881,7 @@ def test_no_drops_the_video_for_good(tmp_path: Path) -> None:
         chat = _Chat()
         agg = _approving(tmp_path, chat)
         await _all_in(agg)
-        [draft] = agg.drafts.values()
-        _board(agg).answer(draft.draft_id, f'{NO}: not now')
+        _site(agg).no(_key(agg))
         await _poll(agg)
         await agg.on_message(_video('tiktok', 77))  # type: ignore[arg-type]
         await asyncio.sleep(0.05)
@@ -899,40 +892,13 @@ def test_no_drops_the_video_for_good(tmp_path: Path) -> None:
     assert chat.sent == []
     assert not agg.drafts
     assert not agg.groups
+    assert _site(agg).drafts() == []
 
 
-@pytest.mark.parametrize(
-    ('by', 'text'),
-    [
-        (('smm', False), YES),  # another role
-        ((APPROVER, True), YES),  # a person, not the role's signature
-        (HEAD, f'maybe {YES}'),  # yes is not the first word
-    ],
-)
-def test_only_the_approver_roles_first_word_counts(
-    tmp_path: Path, by: tuple[str, bool], text: str
-) -> None:
-    """A yes from anyone else, or a yes inside a sentence, is talk."""
-
-    async def go() -> tuple[_Chat, aggregator.LinkAggregator]:
-        chat = _Chat()
-        agg = _approving(tmp_path, chat)
-        await _all_in(agg)
-        [draft] = agg.drafts.values()
-        _board(agg).answer(draft.draft_id, text, by)
-        await _poll(agg)
-        return chat, agg
-
-    chat, agg = asyncio.run(go())
-
-    assert chat.sent == []
-    assert len(agg.drafts) == 1
-
-
-def test_a_yes_under_another_draft_does_not_publish_this_one(
+def test_a_yes_to_another_draft_does_not_publish_this_one(
     tmp_path: Path,
 ) -> None:
-    """Each draft reads only its own thread."""
+    """Each draft has its own key."""
 
     async def go() -> tuple[_Chat, aggregator.LinkAggregator]:
         chat = _Chat()
@@ -941,7 +907,7 @@ def test_a_yes_under_another_draft_does_not_publish_this_one(
         await agg.on_message(_video('tiktok', 2, 'Other thing'))  # type: ignore[arg-type]
         await asyncio.sleep(0.05)
         _, second = agg.drafts.values()
-        _board(agg).answer(second.draft_id, YES)
+        _site(agg).yes(review.key_of(second))
         await _poll(agg)
         return chat, agg
 
@@ -953,183 +919,79 @@ def test_a_yes_under_another_draft_does_not_publish_this_one(
     assert chat.sent == [CHANNEL]
 
 
-def test_a_note_that_is_not_the_posters_is_redrafted_not_published(
-    tmp_path: Path,
-) -> None:
-    """A yes under a note the poster did not sign publishes nothing."""
-
-    async def go() -> tuple[_Chat, aggregator.LinkAggregator, int]:
-        chat = _Chat()
-        agg = _approving(tmp_path, chat)
-        await _all_in(agg)
-        [draft] = agg.drafts.values()
-        board = _board(agg)
-        board.notes[draft.draft_id]['role'] = 'smm'
-        board.answer(draft.draft_id, YES)
-        await _poll(agg)
-        return chat, agg, draft.draft_id
-
-    chat, agg, old_id = asyncio.run(go())
-
-    assert chat.sent == []
-    [new] = agg.drafts.values()
-    assert new.draft_id != old_id
-
-
-def test_a_note_the_server_normalised_still_publishes(tmp_path: Path) -> None:
-    """The server trims and folds blank lines; the note is still the draft."""
+def test_a_site_that_does_not_answer_decides_nothing(tmp_path: Path) -> None:
+    """One unanswered read per tick; the drafts wait, none is dropped."""
 
     async def go() -> tuple[_Chat, aggregator.LinkAggregator]:
         chat = _Chat()
         agg = _approving(tmp_path, chat)
-        await _all_in(agg)
-        [draft] = agg.drafts.values()
-        board = _board(agg)
-        note = board.notes[draft.draft_id]
-        note['text'] = str(note['text']).replace('\n\n', '\n').strip()
-        board.answer(draft.draft_id, YES)
+        await agg.on_message(_video('tiktok', 1, 'First sketch'))  # type: ignore[arg-type]
+        await agg.on_message(_video('tiktok', 2, 'Other thing'))  # type: ignore[arg-type]
+        await asyncio.sleep(0.05)
+        site = _site(agg)
+        site.down = True
+        site.reads = 0
         await _poll(agg)
         return chat, agg
 
     chat, agg = asyncio.run(go())
 
-    assert chat.sent == [CHANNEL]
-    assert not agg.drafts
-
-
-def test_a_video_is_redrafted_at_most_once_a_run(tmp_path: Path) -> None:
-    """Notes never recognised as ours: one new note, then the poster waits."""
-
-    async def go() -> tuple[aggregator.LinkAggregator, int]:
-        agg = _approving(tmp_path, _Chat())
-        await _all_in(agg)
-        board = _board(agg)
-        for _ in range(3):
-            for note in board.notes.values():
-                note['role'] = 'smm'  # a wrong review.poster, say
-            await _poll(agg)
-        return agg, len(board.notes)
-
-    agg, notes = asyncio.run(go())
-
-    first_and_redraft = 2
-    assert notes == first_and_redraft
-    assert len(agg.drafts) == 1
-
-
-def test_an_answer_to_the_draft_reaches_its_own_thread(tmp_path: Path) -> None:
-    """Contract: the approver replies to the draft as the board stores it.
-
-    The draft is a root note, so the server keeps the reply under it
-    (parent_id = the draft), and the poster finds it there.
-    """
-
-    async def go() -> tuple[_Chat, _Board, int]:
-        chat = _Chat()
-        agg = _approving(tmp_path, chat)
-        await _all_in(agg)
-        [draft] = agg.drafts.values()
-        board = _board(agg)
-        board.answer(draft.draft_id, YES)
-        await _poll(agg)
-        return chat, board, draft.draft_id
-
-    chat, board, note_id = asyncio.run(go())
-
-    [yes, *_] = board.replies[note_id]
-    assert yes['parent_id'] == note_id
-    assert chat.sent == [CHANNEL]
-
-
-def test_a_board_that_does_not_answer_ends_the_poll(tmp_path: Path) -> None:
-    """One unanswered read per tick, not one per waiting draft."""
-
-    async def go() -> _Board:
-        agg = _approving(tmp_path, _Chat())
-        await agg.on_message(_video('tiktok', 1, 'First sketch'))  # type: ignore[arg-type]
-        await agg.on_message(_video('tiktok', 2, 'Other thing'))  # type: ignore[arg-type]
-        await asyncio.sleep(0.05)
-        assert len(agg.drafts) > 1
-        board = _board(agg)
-        board.down = True
-        board.reads = 0
-        await _poll(agg)
-        return board
-
-    assert asyncio.run(go()).reads == 1
+    assert _site(agg).reads == 1
+    assert chat.sent == []
+    expected = 2
+    assert len(agg.drafts) == expected
 
 
 def test_a_network_before_the_yes_redrafts_the_post(tmp_path: Path) -> None:
-    """A late network makes a new, whole draft; the old one is retired."""
+    """A late network makes a new, whole draft under a new key."""
 
-    async def go() -> tuple[_Chat, aggregator.LinkAggregator, int]:
+    async def go() -> tuple[_Chat, aggregator.LinkAggregator, str]:
         chat = _Chat()
         agg = _approving(tmp_path, chat)
         await agg.on_message(_video('tiktok', 1))  # type: ignore[arg-type]
         await asyncio.sleep(0.05)  # the timeout drafts what arrived
-        [old] = agg.drafts.values()
+        old = _key(agg)
+        _site(agg).yes(old)
         await agg.on_message(_video('youtube', 2))  # type: ignore[arg-type]
         await asyncio.sleep(0.05)
-        _board(agg).answer(old.draft_id, YES)
         await _poll(agg)
-        return chat, agg, old.draft_id
+        return chat, agg, old
 
-    chat, agg, old_id = asyncio.run(go())
+    chat, agg, old = asyncio.run(go())
 
     [new] = agg.drafts.values()
-    assert new.draft_id != old_id
+    assert review.key_of(new) != old
     assert set(new.group.items) == {'tiktok', 'youtube'}
     assert chat.sent == []  # the stale yes published nothing
-    assert _board(agg).said(old_id) == [CONSTS.approval.stale]
+    assert [d['id'] for d in _site(agg).drafts()] == [review.key_of(new)]
 
 
 def test_a_draft_survives_a_restart(tmp_path: Path) -> None:
     """After a restart the yes still works, and backfill does not redraft."""
-    board = _Board()
+    site = _Site()
 
-    async def first() -> int:
-        agg = _approving(tmp_path, _Chat(), board)
+    async def first() -> str:
+        agg = _approving(tmp_path, _Chat(), site)
         await _all_in(agg)
-        [draft] = agg.drafts.values()
-        return draft.draft_id
+        return _key(agg)
 
-    async def second(draft_id: int) -> tuple[_Chat, aggregator.LinkAggregator]:
+    async def second(key: str) -> tuple[_Chat, aggregator.LinkAggregator]:
         chat = _Chat()
-        agg = _approving(tmp_path, chat, board)
+        agg = _approving(tmp_path, chat, site)
         agg.restore()
         await _all_in(agg)  # the backfill re-reading the same messages
-        assert list(agg.drafts) == [draft_id]
-        board.answer(draft_id, YES)
+        assert _key(agg) == key
+        assert [d['id'] for d in site.drafts()] == [key]  # rewritten at start
+        site.yes(key)
         await _poll(agg)
         return chat, agg
 
-    draft_id = asyncio.run(first())
-    chat, agg = asyncio.run(second(draft_id))
+    key = asyncio.run(first())
+    chat, agg = asyncio.run(second(key))
 
     assert chat.sent == [CHANNEL]
     assert not agg.drafts
     assert not list(agg.deps.store.rows_of('drafts'))
-
-
-def test_no_board_keeps_the_video_waiting(tmp_path: Path) -> None:
-    """Board down (or no token): no draft, no post; the group waits."""
-
-    async def go() -> tuple[_Chat, aggregator.LinkAggregator]:
-        chat = _Chat()
-        board = _Board()
-        board.down = True
-        agg = _approving(tmp_path, chat, board)
-        await _all_in(agg)
-        await _poll(agg)
-        return chat, agg
-
-    chat, agg = asyncio.run(go())
-
-    assert chat.log == []
-    assert not agg.drafts
-    assert [g.title for g in agg.groups] == ['Sketch']
-    for group in agg.groups:
-        group.task.cancel()  # type: ignore[union-attr]
 
 
 def test_without_approval_the_post_goes_straight_out(tmp_path: Path) -> None:
@@ -1148,7 +1010,7 @@ def test_without_approval_the_post_goes_straight_out(tmp_path: Path) -> None:
 
     assert chat.sent == [CHANNEL]
     assert chat.to(SOURCE) == []
-    assert not _board(agg).notes
+    assert not _site(agg).files
 
 
 @pytest.mark.parametrize('backup', ['nas', 'drive'])
@@ -1161,7 +1023,7 @@ def test_a_yes_leaves_no_draft_behind_if_the_send_is_killed(
     between the send and the save cannot post the video twice -- also with
     a Drive backup, whose connection holds commits until the next tick.
     """
-    board = _Board()
+    site = _Site()
 
     class _Killed(_Chat):
         async def send(self, target: int, text: object) -> int:
@@ -1169,23 +1031,21 @@ def test_a_yes_leaves_no_draft_behind_if_the_send_is_killed(
                 raise SystemExit  # os._exit: nothing after this runs
             return await super().send(target, text)
 
-    async def first() -> int:
+    async def first() -> None:
         chat = _Killed()
-        agg = _approving(tmp_path, chat, board)
+        agg = _approving(tmp_path, chat, site)
         store = agg.deps.store
         store.conn.set_coalesce(on=backup == 'drive')
         await _all_in(agg)
         store.flush()  # the periodic tick: the draft is on disk
-        [draft] = agg.drafts.values()
-        board.answer(draft.draft_id, YES)
+        site.yes(_key(agg))
         with pytest.raises(SystemExit):
             await _poll(agg)
         store.conn.close()  # the kill: whatever is still held back is lost
-        return draft.draft_id
 
     async def second() -> tuple[_Chat, aggregator.LinkAggregator]:
         chat = _Chat()
-        agg = _approving(tmp_path, chat, board)
+        agg = _approving(tmp_path, chat, site)
         agg.restore()
         await _poll(agg)
         return chat, agg
@@ -1213,9 +1073,7 @@ def _legacy_draft(tmp_path: Path) -> object:
     """Make one real draft (with spans) in a scratch profile; return it."""
 
     async def go() -> object:
-        board = _Board()
-        board.next_id = 900  # a chat message id of #110, not a board note
-        agg = _approving(tmp_path / 'scratch', _Chat(), board)
+        agg = _approving(tmp_path / 'scratch', _Chat())
         await _all_in(agg)
         [draft] = agg.drafts.values()
         return draft
@@ -1253,10 +1111,9 @@ def test_old_drafts_json_moves_into_the_table_once(tmp_path: Path) -> None:
         assert got.group.msg_ids == draft.group.msg_ids  # type: ignore[attr-defined]
         await _all_in(agg)  # backfill re-reading the same messages
         assert list(agg.drafts) == [draft.draft_id]  # type: ignore[attr-defined]
-        await _poll(agg)  # a chat-era id is no note: drafted on the board
-        [moved] = agg.drafts
-        assert moved != draft.draft_id  # type: ignore[attr-defined]
-        _board(agg).answer(moved, YES)
+        key = _key(agg)
+        assert [d['id'] for d in _site(agg).drafts()] == [key]  # offered
+        _site(agg).yes(key)
         await _poll(agg)
         return chat, agg
 
