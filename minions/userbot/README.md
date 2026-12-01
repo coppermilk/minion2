@@ -111,8 +111,11 @@ read is a log line (`comments: ...`) and keeps the last file.
 ships `true`; `engines.aggregator.review`).** A finished group -- every
 network in, or the timeout run out -- is not published: the post itself
 (same text, premium emoji, links and cover) goes to the site's team board
-as a draft note (`texts.approval.board`), a `question` in thread
-`review.thread` with `review.tags`, which wake the approver role. The poster
+as a draft note (`texts.approval.board`): a ROOT `question` with
+`review.tags`, which wake the approver role, naming thread `review.thread`
+in its text. Root, not a reply: the board keeps replies one level deep, so
+an answer under a draft posted as a reply would land in the review thread
+instead of the draft's own. The poster
 writes there with its OWN role token (`SITE_BOARD_TOKEN`) through the
 site's MCP endpoint (`review.url`, `minion_core/adapters/siteboard.py`) and
 reads each draft's thread every `review.poll_sec`. Only a reply under that
@@ -122,9 +125,12 @@ the draft once, exactly as shown (the draft keeps the rendered text and
 spans); a word from `no` ("no: reason") drops it and rejects the title, so
 the video's other messages are not collected again. Silence publishes
 nothing; a "yes" from another role, a person, under another draft, or
-inside a sentence is talk (`core/review.py`). A note that is gone or shows
-other text than the draft (a draft id of the old chat flow among them) is
-posted anew and its old answers count for nothing. What came of a draft
+inside a sentence is talk (`core/review.py`). The draft's note must be the
+poster's own root note, by the server's signature (`review.poster`, not a
+person) -- never by its text, which the server normalises. A note that is
+gone or not the poster's (a draft id of the old chat flow among them) is
+posted anew, once per video per run, and its old answers count for
+nothing. A board that does not answer ends the poll until the next tick. What came of a draft
 (`posted`, `declined`, `failed`) is the poster's reply in its thread. A
 network that arrives before the answer reopens the draft: the group
 flushes again at once into a new, fuller draft, and the old thread gets

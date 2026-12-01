@@ -176,7 +176,8 @@ class Approval:
 
     yes: tuple[str, ...] = ()
     no: tuple[str, ...] = ()
-    board: str = ''  # the draft's board note; {title}, {text}, {thumb}
+    # the draft's board note; {title}, {thread}, {text}, {thumb}
+    board: str = ''
     posted: str = ''  # after yes went out; {title} and {posts}
     declined: str = ''  # after no; {title}
     stale: str = ''  # a yes/no to a draft that a newer one replaced

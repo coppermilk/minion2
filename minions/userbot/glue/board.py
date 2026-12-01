@@ -37,12 +37,17 @@ class SiteBoard:
         return siteboard.Endpoint(self.params.url, self.params.token)
 
     async def post_draft(self, text: str, ref: str) -> int:
-        """Post a draft note into the review thread; its id, 0 if not."""
+        """Post a draft as a ROOT note (its own thread); its id, 0 if not.
+
+        Not a reply under ``params.thread``: the board flattens replies to
+        one level, so the approver's answer to a draft posted as a reply
+        would land under the review thread, not under the draft. The text
+        names the review thread instead (``texts.approval.board``).
+        """
         note = await self._call(
             'board_post',
             {
                 'kind': 'question',
-                'parent': self.params.thread,
                 'tags': self.params.tags,
                 'ref': ref,
                 'text': text,

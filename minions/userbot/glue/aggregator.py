@@ -129,6 +129,10 @@ class LinkAggregator:
     stale: set[int] = field(default_factory=set)
     # When the board is read next (epoch); 0 = at the first poll.
     next_poll: float = 0.0
+    # Videos (their first-note ref) re-posted on the board this run: one
+    # redraft each, so a note the poster cannot recognise as its own does
+    # not post a new note -- waking the approver -- on every poll.
+    redrafted: set[str] = field(default_factory=set)
 
     def cancel(self) -> None:
         """Cancel every in-flight group timeout (before a mode switch)."""
@@ -472,18 +476,19 @@ class LinkAggregator:
         if reviewer is None or not self.deps.board.ready:
             log.warning('review: no board (SITE_BOARD_TOKEN, review.*)')
             return 0
-        words = self.deps.consts.approval
-        return await reviewer.post_draft(
-            review.note_text(draft, words), review.ref_of(draft)
-        )
+        board = self.deps.board
+        text = review.note_text(draft, self.deps.consts.approval, board.thread)
+        return await reviewer.post_draft(text, review.ref_of(draft))
 
     async def poll(self, now: float) -> None:
         """Read each draft's thread when due and act on the approver's word.
 
         Only the approver's reply in the draft's OWN thread counts (see
-        ``core/review``). A note that is gone or shows other text -- a
+        ``core/review``). A note that is gone or not the poster's own -- a
         draft id from the old chat flow among them -- is drafted anew,
-        and the answers under the old one count for nothing.
+        and the answers under the old one count for nothing. A board that
+        does not answer ends the poll: one timeout per tick, not one per
+        draft.
         """
         reviewer = self.deps.reviewer
         if reviewer is None or now < self.next_poll:
@@ -495,15 +500,16 @@ class LinkAggregator:
         for draft in list(self.drafts.values()):
             thread = await reviewer.thread(draft.draft_id)
             if thread is None:
-                continue  # the board is down: next tick
+                break  # the board is down: next tick
             await self._judge(draft, thread)
 
     async def _judge(self, draft: Draft, thread: dict[str, Any]) -> None:
         """Publish, decline or redraft one draft by its thread."""
-        words = self.deps.consts.approval
-        shown = review.note_text(draft, words)
-        judge = review.Judge(self.deps.board.approver, words)
-        found = review.verdict(thread, shown, judge)
+        board = self.deps.board
+        judge = review.Judge(
+            board.approver, board.poster, self.deps.consts.approval
+        )
+        found = review.verdict(thread, judge)
         if found == review.YES:
             await self._publish(draft)
         elif found == review.NO:
@@ -512,10 +518,25 @@ class LinkAggregator:
             await self._redraft(draft)
 
     async def _redraft(self, draft: Draft) -> None:
-        """Show the same post in a fresh note; the old id stops counting."""
+        """Show the same post in a fresh note; the old id stops counting.
+
+        Once per video per run: a second redraft would mean the poster
+        does not recognise its own notes (a wrong ``review.poster``), and
+        posting again on every poll would flood the approver.
+        """
+        video = review.ref_of(replace(draft, draft_id=0))
+        if video in self.redrafted:
+            log.warning(
+                'draft %s for %r: note still not ours after a redraft; '
+                'check review.poster',
+                draft.draft_id,
+                draft.group.title,
+            )
+            return
         draft_id = await self._post_draft(draft)
         if not draft_id or draft_id == draft.draft_id:
             return  # no board now, or the board gave the same note back
+        self.redrafted.add(video)
         del self.drafts[draft.draft_id]
         self.drafts[draft_id] = replace(draft, draft_id=draft_id)
         self._rebuild_ids()

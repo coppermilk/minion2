@@ -586,6 +586,7 @@ def load_review_params(settings: dict[str, object]) -> ReviewParams:
         url=codec.text(raw.get('url')),
         thread=codec.whole(raw.get('thread')),
         approver=codec.text(raw.get('approver')),
+        poster=codec.text(raw.get('poster')),
         tags=codec.text(raw.get('tags')),
         poll_sec=codec.num(raw.get('poll_sec'), 300.0),
         token=os.environ.get('SITE_BOARD_TOKEN', '').strip(),
