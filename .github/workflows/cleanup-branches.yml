@@ -1,13 +1,14 @@
-# Чистка веток (слова Тёмы 01.12.2026, №365 / №396: «пускай после себя ветки чистят на гитхабе»). Раз в неделю и вручную удаляет
-# ветки, у которых есть PR, все PR слиты или закрыты, открытого нет, голова ветки совпадает с головой одного из её PR (новых
-# коммитов после PR нет) и ветка не по умолчанию и не защищена. Ветки без PR не трогает. Вручную по умолчанию — только список
-# (dry=true); по расписанию — удаляет. Итог «было / к удалению / удалено» — в логе и в сводке запуска.
+# Branch cleanup (Tyoma's words 01.12.2026, task 365 / 396: "let them clean up branches after themselves on GitHub"). Weekly and
+# on demand it deletes branches that have a PR, whose PRs are all merged or closed, with no open PR, whose head equals the head of
+# one of its PRs (no new commits after the PR), and that are neither the default branch nor protected. Branches without a PR are
+# left alone. A manual run only lists by default (dry=true); the scheduled run deletes. The totals "was / to delete / deleted" go
+# to the log and the run summary.
 name: cleanup-branches
 on:
   workflow_dispatch:
     inputs:
       dry:
-        description: "Только показать список, ничего не удалять"
+        description: "Only list the branches, delete nothing"
         type: boolean
         default: true
   schedule:
@@ -35,17 +36,17 @@ jobs:
             const pulls = await github.paginate(github.rest.pulls.list, { owner, repo, state: "all", per_page: 100 });
             const prsOf = new Map();
             for (const pr of pulls) {
-              if (pr.head.repo?.full_name !== full) continue; // PR из форка: ветка не здесь
+              if (pr.head.repo?.full_name !== full) continue; // PR from a fork: the branch lives elsewhere
               if (!prsOf.has(pr.head.ref)) prsOf.set(pr.head.ref, []);
               prsOf.get(pr.head.ref).push(pr);
             }
             const verdict = (b) => {
-              if (b.name === info.default_branch) return "ветка по умолчанию";
-              if (b.protected) return "защищена";
+              if (b.name === info.default_branch) return "default branch";
+              if (b.protected) return "protected";
               const prs = prsOf.get(b.name) || [];
-              if (!prs.length) return "без PR";
-              if (prs.some((pr) => pr.state === "open")) return "есть открытый PR";
-              if (!prs.some((pr) => pr.head.sha === b.commit.sha)) return "коммиты после PR";
+              if (!prs.length) return "no PR";
+              if (prs.some((pr) => pr.state === "open")) return "open PR";
+              if (!prs.some((pr) => pr.head.sha === b.commit.sha)) return "commits after PR";
               return null;
             };
             const keep = {}, doomed = [];
@@ -57,8 +58,8 @@ jobs:
             let deleted = 0;
             const failed = [];
             for (const b of doomed) {
-              const prs = prsOf.get(b.name).map((pr) => `#${pr.number} ${pr.merged_at ? "слит" : "закрыт"}`).join(", ");
-              core.info(`${dry ? "удалил бы" : "удаляю"}: ${b.name} (${prs})`);
+              const prs = prsOf.get(b.name).map((pr) => `#${pr.number} ${pr.merged_at ? "merged" : "closed"}`).join(", ");
+              core.info(`${dry ? "would delete" : "deleting"}: ${b.name} (${prs})`);
               if (dry) continue;
               try {
                 await github.rest.git.deleteRef({ owner, repo, ref: `heads/${b.name}` });
@@ -67,8 +68,8 @@ jobs:
                 failed.push(`${b.name}: ${e.status || ""} ${e.message}`);
               }
             }
-            const kept = Object.entries(keep).map(([k, n]) => `${k} ${n}`).join(", ") || "нет";
-            const line = `${dry ? "Пробный запуск (dry): " : ""}веток было ${branches.length}, к удалению ${doomed.length}, удалено ${deleted}; оставлены: ${kept}.`;
+            const kept = Object.entries(keep).map(([k, n]) => `${k} ${n}`).join(", ") || "none";
+            const line = `${dry ? "Dry run: " : ""}branches ${branches.length}, to delete ${doomed.length}, deleted ${deleted}; kept: ${kept}.`;
             core.info(line);
-            await core.summary.addHeading("Чистка веток").addRaw(line).addList(doomed.map((b) => b.name)).write();
-            if (failed.length) core.setFailed(`Не удалось удалить ${failed.length}: ${failed.join("; ")}`);
+            await core.summary.addHeading("Branch cleanup").addRaw(line).addList(doomed.map((b) => b.name)).write();
+            if (failed.length) core.setFailed(`Failed to delete ${failed.length}: ${failed.join("; ")}`);
