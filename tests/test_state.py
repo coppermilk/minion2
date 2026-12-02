@@ -20,8 +20,6 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from minions.userbot.core.models import Draft
-from minions.userbot.core.models import Group
 from minions.userbot.core.models import Posted
 from minions.userbot.core.state import _MOMENTS
 from minions.userbot.core.state import DB_NAME
@@ -1203,21 +1201,10 @@ def _fill(db: Database) -> None:
 
 
 def _fill_poster(store: StateStore) -> None:
-    """Save a poster block holding a post, a pending group and a refusal."""
-    poster = object.__new__(aggregator.LinkAggregator)
+    """Save a poster holding one published post."""
+    poster = object.__new__(aggregator.SitePoster)
     poster.deps = SimpleNamespace(store=store)
     poster.posted = [Posted('Posted one', TAKE_AT, {'yt': 'u'}, [1])]
-    poster.groups = [Group('Waiting one', {}, {2}, created_at=TAKE_AT)]
-    poster.rejected = ['too long']
-    poster.drafts = {
-        7: Draft(
-            7,
-            Group('Drafted one', {}, {3}, created_at=TAKE_AT),
-            'post',
-            (),
-            '',
-        )
-    }
     poster._save()
 
 

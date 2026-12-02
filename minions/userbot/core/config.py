@@ -16,12 +16,10 @@ import os
 from pathlib import Path
 
 from minions.userbot.core import codec
-from minions.userbot.core.models import DEFAULT_FIELDS
 from minions.userbot.core.models import Config
 from minions.userbot.core.models import Consts
 from minions.userbot.core.models import Emoji
-from minions.userbot.core.models import Footer
-from minions.userbot.core.review import ReviewParams
+from minions.userbot.core.siteposts import PosterParams
 
 log = logging.getLogger('userbot')
 
@@ -33,11 +31,6 @@ PACKAGE_DIR = Path(__file__).resolve().parent.parent
 
 DEFAULT_SOURCE_CHAT_ID = -1004402620527
 DEFAULT_TARGET_CHAT_ID = -1002431466060
-# Priority order: it decides the link order in the post and which platform's
-# caption/thumbnail leads. tiktok=1, youtube=2, pinterest=3, instagram=4.
-DEFAULT_PLATFORMS = 'tiktok,youtube,pinterest,instagram'
-# Only Shorts: a video whose known duration reaches this is dropped.
-MAX_SHORT_SEC = 180
 # The editable constants at the package root. State is one database per
 # profile directory (``core/state.DB_NAME``), not a file named here.
 CONSTANTS_FILE = 'aggregator_constants.json'
@@ -79,16 +72,6 @@ def read_json(path: Path) -> dict[str, object]:
         reason = f'{path.name} must be a JSON object'
     log.error('%s; using defaults -- fix it and restart.', reason)
     return {}
-
-
-def _footer(value: object) -> Footer:
-    """Read ``post.footer`` ({text, label, url}); an empty one = off."""
-    raw = codec.table(value)
-    return Footer(
-        text=codec.text(raw.get('text')),
-        label=codec.text(raw.get('label')),
-        url=codec.text(raw.get('url')),
-    )
 
 
 def _str_list(value: object, default: str) -> list[str]:
@@ -258,32 +241,10 @@ def apply_persona(data: dict[str, object]) -> dict[str, object]:
 
 
 def load_constants(path: Path) -> Consts:
-    """Load the post constants from JSON, ignoring unknown keys."""
+    """Load the bot's texts and emoji from JSON, ignoring unknown keys."""
     data = read_json(path)
-    poster = codec.engine(data, 'aggregator')
-    post = codec.section(data, 'post')
     texts = codec.section(data, 'texts')
-    samples = codec.table(post.get('sample_titles'))
-    catalog = emoji_catalog(data)
     return Consts(
-        fields={**DEFAULT_FIELDS, **_str_map(poster.get('fields'))},
-        action_value=codec.text(poster.get('action_value')),
-        author=codec.text(post.get('author')),
-        announce=[str(a) for a in codec.rows(post.get('announce'))] or [''],
-        love=emoji_of(catalog, 'love') or [Emoji()],
-        lead=emoji_of(catalog, 'lead') or [Emoji()],
-        arrow_down=emoji_of(catalog, 'arrow') or [Emoji()],
-        view_label=_str_list(post.get('view_label'), 'View'),
-        column_separator=codec.text(post.get('column_separator'), '  |  '),
-        rows=[
-            [str(c) for c in codec.rows(r)]
-            for r in codec.rows(post.get('rows'))
-        ],
-        platform_emoji={
-            e.name: e for e in emoji_of(catalog, 'platform') if e.name
-        },
-        sample_short=codec.text(samples.get('short'), 'Sample short video'),
-        sample_long=codec.text(samples.get('long'), 'Sample long video'),
         status_help=codec.text(texts.get('status_help')),
         help_text=codec.text(texts.get('help')),
         help_hint=codec.text(
@@ -297,11 +258,7 @@ def load_constants(path: Path) -> Consts:
             for k, v in codec.table(texts.get('status')).items()
             if not k.startswith('_')
         },
-        emoji_all=catalog,
-        short_link_domain=codec.text(post.get('short_link_domain')).strip(
-            ' /'
-        ),
-        footer=_footer(post.get('footer')),
+        emoji_all=emoji_catalog(data),
     )
 
 
@@ -479,88 +436,21 @@ def _test_target() -> int:
 
 
 def load_config() -> Config:
-    """Chats from the env; behaviour from the constants JSON, validated.
-
-    A bad constants file (a non-numeric knob, an out-of-range threshold, no
-    platforms) fails fast here with a message naming the problem, instead of
-    a confusing crash later or a bot that silently never completes a group.
-    """
-    data = read_json(CONSTANTS_PATH)
-    poster = codec.engine(data, 'aggregator')
-    csv = str(poster.get('platforms') or DEFAULT_PLATFORMS)
-    platforms = tuple(p.strip().lower() for p in csv.split(',') if p.strip())
-    try:
-        config = Config(
-            source=_source(),
-            targets=_targets(),
-            test_target=_test_target(),
-            platforms=platforms,
-            threshold=codec.num(poster.get('title_match')) or 0.9,
-            # Three hours by default: platforms can arrive far apart. The wait
-            # is a local timer (asyncio.sleep), so it costs Telegram nothing.
-            timeout=codec.num(poster.get('timeout_sec')) or 10800,
-            # Recent source messages to scan at startup for unprocessed ones.
-            backfill=codec.whole(poster.get('backfill')) or 100,
-            # A video at/above this many seconds is dropped (not a Short).
-            max_duration=codec.whole(poster.get('max_duration_sec'))
-            or MAX_SHORT_SEC,
-            # A week by default: a title posted in the last week is not posted
-            # again (matches a typical chat auto-delete window). 0 disables.
-            repost_guard=codec.num(poster.get('repost_guard_sec'), 604800),
-            # Also block a title matching any of the last N posted videos, no
-            # matter how long ago -- a clock-independent floor so a
-            # re-delivered video cannot slip back in until N distinct videos
-            # have gone out. Survives the worst case: the first copy posts on
-            # the timeout, then the same title's later platforms (or an
-            # auto-delete re-emit) are skipped, not re-posted. 5 by default;
-            # 0 disables this window and leaves only the time guard.
-            repost_guard_count=codec.whole(
-                poster.get('repost_guard_count'), 5
-            ),
-            # A post goes out only after the owner's yes to its draft.
-            approval=poster.get('approval') is True,
-        )
-    except (TypeError, ValueError) as exc:
-        msg = f'{CONSTANTS_FILE}: a numeric knob is not a number ({exc})'
-        raise SystemExit(msg) from exc
-    _validate_config(config)
-    return config
-
-
-def _validate_config(config: Config) -> None:
-    """Fail fast on a nonsensical constants file (range/emptiness checks)."""
-    problems: list[str] = []
-    if not config.platforms:
-        problems.append('platforms is empty')
-    if not 0.0 < config.threshold <= 1.0:
-        problems.append(
-            f'title_match must be in (0, 1], got {config.threshold}'
-        )
-    non_negative = (
-        ('timeout_sec', config.timeout),
-        ('max_duration_sec', float(config.max_duration)),
-        ('backfill', float(config.backfill)),
-        ('repost_guard_sec', config.repost_guard),
-        ('repost_guard_count', float(config.repost_guard_count)),
+    """Return the chats the bot works in, from the env."""
+    return Config(
+        source=_source(), targets=_targets(), test_target=_test_target()
     )
-    problems += [
-        f'{name} must be >= 0, got {value}'
-        for name, value in non_negative
-        if value < 0
-    ]
-    if problems:
-        msg = f'{CONSTANTS_FILE}: ' + '; '.join(problems)
-        raise SystemExit(msg)
 
 
-def load_review_params(settings: dict[str, object]) -> ReviewParams:
-    """Read ``engines.aggregator.review``: the public answers feed.
+def load_poster_params(settings: dict[str, object]) -> PosterParams:
+    """Read ``engines.aggregator``: the site's feed of approved posts.
 
-    No token: drafts go out as a file nas-update relays, and the answers
-    come back in a public feed (daetotyoma.com task 404).
+    No token: the feed is public, and nothing goes back to the site
+    (daetotyoma.com task 421).
     """
-    raw = codec.table(codec.engine(settings, 'aggregator').get('review'))
-    return ReviewParams(
+    raw = codec.engine(settings, 'aggregator')
+    return PosterParams(
         feed_url=codec.text(raw.get('feed_url')),
         poll_sec=codec.num(raw.get('poll_sec'), 300.0),
+        max_age_sec=codec.num(raw.get('max_age_sec'), 259200.0),
     )

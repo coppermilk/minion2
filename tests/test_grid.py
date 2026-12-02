@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import random
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
@@ -26,10 +25,7 @@ from minion_core.adapters import userchat
 from minions.userbot.core import config
 from minions.userbot.core import gridfill
 from minions.userbot.core import relink
-from minions.userbot.core.humanize import Variety
-from minions.userbot.core.models import Group
-from minions.userbot.core.models import Item
-from minions.userbot.core.render import compose
+from minions.userbot.core import siteposts
 from minions.userbot.core.shortlinks import short_url
 from minions.userbot.glue import grid as worker
 from minions.userbot.glue.tgedit import to_post
@@ -56,6 +52,8 @@ SOURCES = {
     'pinterest': 'https://www.pinterest.com/pin/1234567890123/',
 }
 SHORT = {k: short_url(v, LAYOUT.domain) for k, v in SOURCES.items()}
+FOOTER_LABEL = 'go.daetotyoma.com/tg-collabs?s=tg-post'
+FOOTER_URL = f'https://{FOOTER_LABEL}'
 CHANNEL = -100
 NOW = 1_800_000_000.0
 HOUR = 3600.0
@@ -107,25 +105,29 @@ def _units(text: str) -> int:
     return len(text.encode('utf-16-le')) // 2
 
 
-def _message(networks: tuple[str, ...], seed: int = 7) -> PremiumMessage:
-    """Draw the post the aggregator sends for a video on ``networks``."""
-    group = Group(title='Sketch title')
-    for number, key in enumerate(networks):
-        group.items[key] = Item(
-            key=key,
-            platform=key,
-            title='Sketch title',
-            url=SOURCES[key],
-            thumbnail='',
-            duration='0:0:20',
-            msg_id=number,
+def _tag(emoji_id: str, glyph: str) -> str:
+    return f'<tg-emoji emoji-id="{emoji_id}">{glyph}</tg-emoji>'
+
+
+def _message(networks: tuple[str, ...]) -> PremiumMessage:
+    """Return the post the site writes for a video on ``networks``."""
+    kinds = {
+        e.kind: _tag(e.id, e.fallback) for e in reversed(CONSTS.emoji_all)
+    }
+    rows = [[n for n in row if n in networks] for row in LAYOUT.rows]
+    grid = ''.join(
+        LAYOUT.separator.join(
+            f'{_tag(*LAYOUT.emoji[n])} <a href="{SHORT[n]}">View</a>'
+            for n in row
         )
-    return compose(
-        group,
-        ORDER,
-        CONSTS,
-        Variety(random.Random(seed)),
-        announce='hello',
+        + '\n'
+        for row in rows
+        if row
+    )
+    return siteposts.message_of(
+        f'@author hello {kinds["love"]}\n\n'
+        f'{kinds["lead"]} Sketch title {kinds["arrow"]}\n\n'
+        f'{grid}\ncollabs: <a href="{FOOTER_URL}">{FOOTER_LABEL}</a>'
     )
 
 
@@ -236,12 +238,10 @@ def test_text_after_the_grid_stays_and_moves() -> None:
     """The footer line under the grid (post 1175) keeps its link."""
     post = _read(('tiktok',))
     got = _plan(post, SHORT)
-    footer = CONSTS.footer.label
+    footer = FOOTER_LABEL
     assert got.text.endswith(footer)
     tail = [
-        e
-        for e in _apply(post, got)
-        if getattr(e, 'url', '') == CONSTS.footer.url
+        e for e in _apply(post, got) if getattr(e, 'url', '') == FOOTER_URL
     ]
     assert len(tail) == 1
     start = _units(got.text) - _units(footer)
@@ -419,15 +419,15 @@ def _keeper(
 
 
 def test_the_keeper_ships_dry_while_posts_are_approved() -> None:
-    """A post the owner said yes to is not edited after it is out.
+    """A post the approver said yes to is not edited after it is out.
 
     The owner's rule (29.11): publish once, rightly, and never edit it
-    100500 times. With ``engines.aggregator.approval`` on, a late network
-    re-drafts the post BEFORE the yes instead; after it the keeper only
-    logs what it would add.
+    100500 times. Every post is approved on the site before it is in the
+    feed, and a late network rewrites it there BEFORE the yes; after it
+    the keeper only logs what it would add.
     """
     poster = SETTINGS['engines']['aggregator']  # type: ignore[index]
-    assert poster['approval'] is True
+    assert poster['feed_url'].endswith('/post-approvals.json')
     assert PARAMS.mode == 'dry'
 
 

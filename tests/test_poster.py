@@ -1,0 +1,324 @@
+# Copyright (C) 2026 Artem Herych. All rights reserved.
+# Proprietary -- no use without the author's prior approval.
+"""The poster: the site's approved posts, each out once, as written.
+
+``core/siteposts`` reads the feed and the post's markup; ``glue/aggregator``
+publishes. The site composes and approves (daetotyoma.com task 421), so
+what is pinned here is the other half: nothing is composed, nothing goes
+out twice, and a feed that cannot be read publishes nothing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import dataclass
+from dataclasses import field
+from typing import TYPE_CHECKING
+
+import pytest
+
+from minion_core import richtext
+from minion_core.adapters import feed as feeds
+from minions.userbot.core import siteposts
+from minions.userbot.core.siteposts import PosterParams
+from minions.userbot.core.state import DB_NAME
+from minions.userbot.core.state import Database
+from minions.userbot.glue import aggregator
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from minion_core.adapters import userchat
+
+TARGET = -1002
+NOW = 1_800_000_000.0
+HOUR = 3600.0
+APPROVED = '2027-01-15T07:00:00Z'  # one hour before NOW
+SHORT = 'https://tiktok.daetotyoma.com/kot'
+MARKUP = (
+    '@author hello <tg-emoji emoji-id="11">*</tg-emoji>\n\n'
+    f'Cat &amp; &lt;vacuum&gt; <a href="{SHORT}">View</a>'
+)
+TEXT = '@author hello *\n\nCat & <vacuum> View'
+
+
+def _item(key: str = 'n23x885', **over: object) -> dict[str, object]:
+    return {
+        'id': key,
+        'title': 'Cat & vacuum',
+        'text': MARKUP,
+        'links': {'tiktok': SHORT},
+        'cover': 'https://i.ytimg.com/vi/abc/hqdefault.jpg',
+        'approved_at': APPROVED,
+        **over,
+    }
+
+
+def _feed(*items: object, version: int = 2) -> str:
+    return json.dumps({'version': version, 'posts': list(items)})
+
+
+@dataclass
+class _Account:
+    """An account that records what it was asked to send."""
+
+    photo_ok: bool = True
+    text_ok: bool = True
+    sent: list[tuple[str, int, str, userchat.Text]] = field(
+        default_factory=list
+    )
+
+    async def send_photo(
+        self, chat: int, photo: str, text: userchat.Text
+    ) -> int:
+        self.sent.append(('photo', chat, photo, text))
+        return 900 + len(self.sent) if self.photo_ok else 0
+
+    async def send(self, chat: int, text: userchat.Text) -> int:
+        self.sent.append(('text', chat, '', text))
+        return 900 + len(self.sent) if self.text_ok else 0
+
+
+@dataclass
+class _Rig:
+    """A poster over a real store, a scripted feed and a recording account."""
+
+    tmp_path: Path
+    body: str = ''
+    down: bool = False
+    account: _Account = field(default_factory=_Account)
+    handed: list[tuple[int, int]] = field(default_factory=list)
+
+    def poster(self) -> aggregator.SitePoster:
+        """Build a poster the way a start does: fresh object, same disk."""
+
+        async def feed() -> str:
+            if self.down:
+                msg = 'feed: down'
+                raise feeds.FeedUnreachableError(msg)
+            return self.body
+
+        async def on_posted(target: int, post_id: int) -> None:
+            self.handed.append((target, post_id))
+
+        store = Database(self.tmp_path / DB_NAME).store('aggregator')
+        made = aggregator.SitePoster(
+            aggregator.PosterDeps(
+                account=self.account,  # type: ignore[arg-type]
+                store=store,
+                targets=lambda: (TARGET,),
+                on_posted=on_posted,
+                feed=feed,
+                params=PosterParams(feed_url='https://site/feed'),
+            )
+        )
+        made.restore()
+        return made
+
+
+# ------------------------------------------------------ the feed, read
+
+
+def test_the_feed_reads_oldest_approval_first() -> None:
+    """Two posts approved in one sitting go out in the order of the yes."""
+    late = _item('late111', approved_at='2027-01-15T07:30:00Z')
+    posts = siteposts.parse_feed(_feed(late, _item('early11')))
+    assert [p.key for p in posts] == ['early11', 'late111']
+    assert posts[0].cover.startswith('https://i.ytimg.com/')
+    assert posts[0].links == {'tiktok': SHORT}
+
+
+@pytest.mark.parametrize(
+    'raw',
+    [
+        _feed(_item(), version=1),  # the feed of the older scheme
+        json.dumps([_item()]),
+        'not json',
+    ],
+)
+def test_another_document_is_not_the_feed(raw: str) -> None:
+    """A wrong version or shape is refused whole, never half-read."""
+    with pytest.raises(ValueError, match=r'feed|Expecting'):
+        siteposts.parse_feed(raw)
+
+
+def test_a_broken_item_does_not_hold_back_the_rest() -> None:
+    """No key, a key that is not one, no text: skipped, the others stay."""
+    feed = _feed(
+        _item(id='../x'), _item(text=''), {'title': 'x'}, 'junk', _item()
+    )
+    assert [p.key for p in siteposts.parse_feed(feed)] == ['n23x885']
+
+
+def test_a_cover_or_link_that_is_not_https_is_dropped() -> None:
+    """The post still goes out; only the address that is not one is left."""
+    item = _item(cover='file:///etc/passwd', links={'tiktok': 'http://x'})
+    (post,) = siteposts.parse_feed(_feed(item))
+    assert (post.cover, post.links) == ('', {})
+
+
+# ---------------------------------------------------- the text, read
+
+
+def test_the_text_becomes_the_message_exactly() -> None:
+    """Tags turn into formatting, entities into characters, nothing else."""
+    message = siteposts.message_of(MARKUP)
+    assert message.text == TEXT
+    at = TEXT.index('View')
+    assert list(message.spans) == [
+        richtext.Span(richtext.EMOJI, TEXT.index('*'), 1, '11'),
+        richtext.Span(richtext.LINK, at, 4, SHORT),
+        richtext.Span(richtext.UNDERLINE, at, 4),
+    ]
+
+
+def test_a_link_address_is_unescaped() -> None:
+    """``&amp;`` in an address is the ampersand the site escaped."""
+    message = siteposts.message_of('<a href="https://x/?a=1&amp;b=2">go</a>')
+    assert message.spans[0].ref == 'https://x/?a=1&b=2'
+
+
+@pytest.mark.parametrize(
+    'markup',
+    ['<b>bold</b>', 'a < b', '<tg-emoji emoji-id="x">*</tg-emoji>'],
+)
+def test_an_unknown_tag_is_refused(markup: str) -> None:
+    """Better no post than one with a tag showing in the channel."""
+    with pytest.raises(ValueError, match='unknown markup'):
+        siteposts.message_of(markup)
+
+
+# ------------------------------------------------------- the poster
+
+
+def test_an_approved_post_goes_out_once_as_written(tmp_path: Path) -> None:
+    """The site's text and cover, one send, one record, one hand-off."""
+    rig = _Rig(tmp_path, _feed(_item()))
+    poster = rig.poster()
+    asyncio.run(poster.poll(NOW))
+    asyncio.run(poster.poll(NOW + HOUR))  # the same feed again
+    ((kind, chat, photo, text),) = rig.account.sent
+    assert (kind, chat) == ('photo', TARGET)
+    assert photo == 'https://i.ytimg.com/vi/abc/hqdefault.jpg'
+    assert text.body == TEXT
+    assert len(rig.handed) == 1
+    assert [(p.title, p.links) for p in poster.posted] == [
+        ('Cat & vacuum', {'tiktok': SHORT})
+    ]
+
+
+def test_a_restart_does_not_publish_it_again(tmp_path: Path) -> None:
+    """What went out is remembered on disk, not in the object."""
+    rig = _Rig(tmp_path, _feed(_item()))
+    asyncio.run(rig.poster().poll(NOW))
+    again = rig.poster()
+    asyncio.run(again.poll(NOW + HOUR))
+    assert len(rig.account.sent) == 1
+    assert [p.title for p in again.posted] == ['Cat & vacuum']
+
+
+def test_the_feed_is_not_read_before_it_is_due(tmp_path: Path) -> None:
+    """One read per ``poll_sec``, however often the loop ticks."""
+    rig = _Rig(tmp_path, _feed())
+    poster = rig.poster()
+    asyncio.run(poster.poll(NOW))
+    rig.body = _feed(_item())
+    asyncio.run(poster.poll(NOW + 60))
+    assert rig.account.sent == []
+    asyncio.run(poster.poll(NOW + 300))
+    assert len(rig.account.sent) == 1
+
+
+def test_a_feed_that_cannot_be_read_publishes_nothing(tmp_path: Path) -> None:
+    """Down or not the feed: wait, and publish on the tick it comes back."""
+    rig = _Rig(tmp_path, 'not json')
+    poster = rig.poster()
+    asyncio.run(poster.poll(NOW))
+    rig.down = True
+    asyncio.run(poster.poll(NOW + HOUR))
+    assert rig.account.sent == []
+    rig.down, rig.body = False, _feed(_item())
+    asyncio.run(poster.poll(NOW + 2 * HOUR))
+    assert len(rig.account.sent) == 1
+
+
+def test_a_send_that_did_not_land_is_tried_again(tmp_path: Path) -> None:
+    """Nothing delivered takes the mark back; nothing is recorded."""
+    rig = _Rig(
+        tmp_path,
+        _feed(_item()),
+        account=_Account(photo_ok=False, text_ok=False),
+    )
+    poster = rig.poster()
+    asyncio.run(poster.poll(NOW))
+    assert (poster.posted, rig.handed) == ([], [])
+    rig.account.photo_ok = True
+    asyncio.run(poster.poll(NOW + HOUR))
+    assert len(poster.posted) == 1
+    assert len(rig.handed) == 1
+
+
+def test_a_cover_that_fails_falls_back_to_text(tmp_path: Path) -> None:
+    """The post matters more than its picture."""
+    rig = _Rig(tmp_path, _feed(_item()), account=_Account(photo_ok=False))
+    asyncio.run(rig.poster().poll(NOW))
+    assert [kind for kind, *_ in rig.account.sent] == ['photo', 'text']
+    assert len(rig.handed) == 1
+
+
+def test_a_post_without_a_cover_goes_out_as_text(tmp_path: Path) -> None:
+    """No cover in the feed: no photo is attempted."""
+    rig = _Rig(tmp_path, _feed(_item(cover=None)))
+    asyncio.run(rig.poster().poll(NOW))
+    assert [kind for kind, *_ in rig.account.sent] == ['text']
+
+
+def test_an_old_approval_is_never_published(tmp_path: Path) -> None:
+    """A bot that lost its memory must not replay the feed's history."""
+    old = _item('old1111', approved_at='2027-01-01T00:00:00Z')
+    undated = _item('nodate1', approved_at=None)
+    rig = _Rig(tmp_path, _feed(old, undated, _item()))
+    poster = rig.poster()
+    asyncio.run(poster.poll(NOW))
+    asyncio.run(poster.poll(NOW + HOUR))
+    assert len(rig.account.sent) == 1
+    assert [p.title for p in poster.posted] == ['Cat & vacuum']
+
+
+def test_a_text_it_cannot_read_is_not_published(tmp_path: Path) -> None:
+    """An unknown tag: no post, and no retry of a text that cannot change."""
+    rig = _Rig(tmp_path, _feed(_item(text='<b>new</b> video')))
+    poster = rig.poster()
+    asyncio.run(poster.poll(NOW))
+    asyncio.run(poster.poll(NOW + HOUR))
+    assert (rig.account.sent, poster.posted) == ([], [])
+
+
+def test_no_feed_address_means_the_poster_is_off(tmp_path: Path) -> None:
+    """An empty ``feed_url`` reads nothing and sends nothing."""
+    rig = _Rig(tmp_path, _feed(_item()))
+    poster = rig.poster()
+    poster.deps = aggregator.PosterDeps(
+        account=poster.deps.account,
+        store=poster.deps.store,
+        targets=poster.deps.targets,
+        on_posted=poster.deps.on_posted,
+        feed=poster.deps.feed,
+        params=PosterParams(),
+    )
+    asyncio.run(poster.poll(NOW))
+    assert rig.account.sent == []
+
+
+def test_the_shipped_constants_point_at_the_site() -> None:
+    """The poster is on out of the box, and owns no post wording."""
+    from minions.userbot.core import config
+
+    settings = config.read_json(config.CONSTANTS_PATH)
+    params = config.load_poster_params(settings)
+    assert params.feed_url == 'https://daetotyoma.com/post-approvals.json'
+    assert params.max_age_sec == 3 * 24 * HOUR
+    post = settings['post']
+    assert isinstance(post, dict)
+    assert sorted(post) == ['column_separator', 'rows', 'short_link_domain']
