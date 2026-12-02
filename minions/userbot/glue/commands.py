@@ -4,7 +4,7 @@
 
 Holds the /command table, the per-service mode switches, and the few small
 handlers that render straight back to the source chat (/help, /emojis,
-/preview, /test, /live, /greetnow). Everything else is a one-line hand-off,
+/test, /live, /greetnow). Everything else is a one-line hand-off,
 so the table doubles as a map of which service owns which command.
 """
 
@@ -13,10 +13,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from minions.userbot.core.render import compose
 from minions.userbot.core.render import render_constants
-from minions.userbot.core.render import sample_groups
-from minions.userbot.core.render import trim
 
 if TYPE_CHECKING:
     from minion_core.adapters import userchat
@@ -26,24 +23,15 @@ log = logging.getLogger('userbot')
 
 
 # Chat commands (from ANY chat, ANYONE), always rendered into the source chat:
-# /emojis previews the whole unified emoji array (all types) with ids; /preview
-# renders sample posts (partial + full platform coverage) for QC; /status
-# reports what is pending, what was posted/rejected, the last posts and the
-# reaction
-# engine's live state; /requeue refreshes the pending-reaction queue.
+# /emojis previews the whole unified emoji array (all types) with ids; /status
+# reports the last posts and the reaction engine's live state; /requeue
+# refreshes the pending-reaction queue.
 # /help (and its natural alias /start) print a plain-language command menu --
 # the friendly front door for anyone who has never used the bot.
 COMMAND_HELP = '/help'
 COMMAND_START = '/start'
 COMMAND_EMOJIS = '/emojis'
-COMMAND_PREVIEW = '/preview'
 COMMAND_STATUS = '/status'
-# /dropvideos empties the pending-video queue: every group still collecting
-# platform links is dropped and its posting timer with it. An emergency
-# override for "do not publish what has piled up". It clears the QUEUE and
-# nothing else -- a dropped video is not blacklisted, so the source message
-# has to be deleted too or the startup backfill collects it again.
-COMMAND_DROPVIDEOS = '/dropvideos'
 # /requeue safely refreshes the pending-reaction queue: cancel the in-flight
 # timers
 # and re-arm from the persisted queue (renewing any that are due).
@@ -167,8 +155,6 @@ class CommandRouter:
             COMMAND_HELP: self.help_report,
             COMMAND_START: self.help_report,
             COMMAND_EMOJIS: self.show_constants,
-            COMMAND_PREVIEW: self.preview_posts,
-            COMMAND_DROPVIDEOS: self.drop_videos,
             COMMAND_STATUS: self.bot.status_report,
             COMMAND_REQUEUE: self.bot.comment_watch.requeue,
             COMMAND_REACTNOW: self.bot.comment_watch.answer_now,
@@ -227,20 +213,6 @@ class CommandRouter:
             'sent premium constants preview to %s', self.bot.config.source
         )
 
-    async def preview_posts(self) -> None:
-        """Render QC sample posts (partial + full coverage) to the source."""
-        groups = sample_groups(self.bot.consts)
-        for group in groups:
-            message = compose(
-                group, self.bot.config.platforms, self.bot.consts
-            )
-            await self.bot.show(message)
-        log.info(
-            'sent %d QC preview posts to %s',
-            len(groups),
-            self.bot.config.source,
-        )
-
     async def enter_test(self) -> None:
         """Switch the whole bot to the TEST profile (the /test command)."""
         await self.bot.modes.switch_all('test')
@@ -248,39 +220,6 @@ class CommandRouter:
     async def enter_live(self) -> None:
         """Switch the whole bot to the LIVE profile (the /live command)."""
         await self.bot.modes.switch_all('live')
-
-    async def drop_videos(self) -> None:
-        """Empty the pending-video queue (the /dropvideos command).
-
-        Names what it dropped rather than counting it: the queue is what the
-        operator is about to lose, and a number is not something you can
-        check against what you meant to remove.
-
-        The reply also says what the command does NOT do. A dropped video is
-        not remembered as handled -- the dedup set is rebuilt from what was
-        posted -- and the startup backfill re-reads the source, so the JSON
-        message has to go as well. Without that sentence the command reads
-        as more final than it is, and the one time that matters is the one
-        time it is used.
-        """
-        dropped = self.bot.aggregator.drop_pending()
-        if not dropped:
-            await self.bot.say('Nothing queued.')
-            return
-        rows = [f'. "{trim(title)}"' for title in dropped]
-        await self.bot.say(
-            '\n'.join(
-                [
-                    f'Dropped {len(dropped)} queued video(s):',
-                    *rows,
-                    (
-                        '. delete the source message(s) too, or the backfill '
-                        'collects them again'
-                    ),
-                ]
-            )
-        )
-        log.info('dropvideos: dropped %d pending group(s)', len(dropped))
 
     async def greet_now(self) -> None:
         """Force the greeter to poll+process now (the /greetnow command)."""

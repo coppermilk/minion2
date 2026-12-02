@@ -29,11 +29,9 @@ from minions.userbot import main
 from minions.userbot.core import attachment
 from minions.userbot.core import config
 from minions.userbot.core import relationship
-from minions.userbot.core.humanize import Variety
 from minions.userbot.core.models import Config
 from minions.userbot.core.models import Consts
 from minions.userbot.core.models import Emoji
-from minions.userbot.core.models import Group
 from minions.userbot.core.models import Posted
 from minions.userbot.core.state import ACTS
 from minions.userbot.core.state import DB_NAME
@@ -65,6 +63,11 @@ async def _unused_posted(target: int, post_id: int) -> None:
     """Post hand-off the render never reaches."""
 
 
+async def _unused_feed() -> str:
+    """Return a feed the render never reads."""
+    return ''
+
+
 async def _unused_announce(text: str) -> None:
     """Operator channel the render never uses."""
 
@@ -77,19 +80,6 @@ async def _unused_label(peer_id: int) -> str:
 def _consts() -> Consts:
     """Ascii stand-ins for the JSON glyphs, so the golden text stays ASCII."""
     return Consts(
-        fields={},
-        action_value='',
-        author='',
-        announce=[''],
-        love=[''],
-        lead=[''],
-        arrow_down=[''],
-        view_label=['View'],
-        column_separator='|',
-        rows=[],
-        platform_emoji={},
-        sample_short='',
-        sample_long='',
         status_help='legend text',
         help_text='',
         help_hint='',
@@ -131,13 +121,6 @@ def _bot(tmp_path: Path) -> main.Userbot:
         source=SOURCE,
         targets=(TARGET,),
         test_target=0,
-        platforms=('tiktok', 'youtube'),
-        threshold=0.9,
-        timeout=10800.0,
-        backfill=100,
-        max_duration=180,
-        repost_guard=604800.0,
-        repost_guard_count=5,
     )
     bot.mode = 'live'
     service_modes = {
@@ -153,20 +136,14 @@ def _bot(tmp_path: Path) -> main.Userbot:
     bot.report = StatusReport(bot)
     # One database, one view per service -- exactly as main builds it.
     db = Database(tmp_path / DB_NAME)
-    bot.aggregator = aggregator_glue.LinkAggregator(
-        aggregator_glue.AggregatorDeps(
+    bot.aggregator = aggregator_glue.SitePoster(
+        aggregator_glue.PosterDeps(
             account=None,
-            config=bot.config,
-            consts=bot.consts,
             store=db.store('aggregator'),
             targets=lambda: (TARGET,),
             on_posted=_unused_posted,
-            field_keys=(),
-            variety=Variety(),
+            feed=_unused_feed,
         ),
-        groups=[
-            Group(title='Waiting one', created_at=NOW - 600, username='@bob')
-        ],
         posted=[
             Posted(
                 title='Posted one',
@@ -175,7 +152,6 @@ def _bot(tmp_path: Path) -> main.Userbot:
                 msg_ids=[1],
             )
         ],
-        rejected={'long video'},
     )
 
     params = reactions.ReactionParams(
@@ -334,8 +310,7 @@ GOLDEN = """\
 . target: @dst (-1002)
 . posting -> @dst (-1002)
 
-[V] Videos . pending 1 (timeout 3h) . posted 1 . rejected 1 . guard 7d/last 5
-. "Waiting one" (@bob) have [-] wait [tiktok, youtube] -> ~2h
+[V] Videos . posted 1
 . "Posted one" . 2026-08-01 . 1 links
 
 [K] Reactions . (+) on . 1 reactions / 1 likes

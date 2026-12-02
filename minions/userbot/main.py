@@ -4,9 +4,9 @@
 
 One Telegram USER account behaving like a person across several engines:
 
-    * aggregator -- groups one Short's per-platform links and posts the
-      collected message (``glue/aggregator.py`` + the pure logic in
-      ``core/matching.py``);
+    * aggregator -- publishes the posts the site composed and approved,
+      each once, as written (``glue/aggregator.py`` + the pure logic in
+      ``core/siteposts.py``);
     * reactions -- reacts to/replies to commenters
       (``engines/reactions.py``, ``glue/reactions.py``);
     * stories, greeter, comod, users -- story viewing, welcome DMs, the
@@ -15,8 +15,8 @@ One Telegram USER account behaving like a person across several engines:
 This module is only the HOST. ``__init__`` loads the constants and builds the
 active profile; ``_build_profile`` wires every engine to its own live/test
 mode (``glue/profiles.py``); ``handle`` routes each incoming event to the
-command dispatcher, the reaction engine, and the aggregator; and the status
-loop runs the /status log and the self-healing watchdog heartbeat. Each
+command dispatcher and the reaction engine; and the status loop publishes
+the approved posts and runs the self-healing watchdog heartbeat. Each
 engine's own behaviour lives in its module, not here.
 
 Configuration is two sources with no overlap. The ENV carries only deploy
@@ -44,6 +44,7 @@ import time
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from minion_core.adapters import userchat
 from minions.userbot.core import codec
@@ -55,15 +56,12 @@ from minions.userbot.core.config import backup_base
 from minions.userbot.core.config import load_config
 from minions.userbot.core.config import load_constants
 from minions.userbot.core.config import load_env
-from minions.userbot.core.config import load_review_params
+from minions.userbot.core.config import load_poster_params
 from minions.userbot.core.config import load_runtime
 from minions.userbot.core.config import read_json
 from minions.userbot.core.config import resolve_session_backup
 from minions.userbot.core.config import resolve_session_path
 from minions.userbot.core.config import resolve_state_dir
-from minions.userbot.core.humanize import Variety
-from minions.userbot.core.models import THUMB_ALIASES
-from minions.userbot.core.models import Config
 from minions.userbot.core.runtime import configure_logging
 from minions.userbot.core.runtime import touch_health
 from minions.userbot.core.runtime import watchdog
@@ -76,10 +74,8 @@ from minions.userbot.engines import stories
 from minions.userbot.engines import users
 from minions.userbot.engines.premium_emoji import PremiumMessage
 from minions.userbot.engines.premium_emoji import build_premium_message
-from minions.userbot.glue.aggregator import LEGACY_DRAFTS_FILE
-from minions.userbot.glue.aggregator import AggregatorDeps
-from minions.userbot.glue.aggregator import LinkAggregator
-from minions.userbot.glue.approvals import SiteApprovals
+from minions.userbot.glue.aggregator import PosterDeps
+from minions.userbot.glue.aggregator import SitePoster
 from minions.userbot.glue.commands import CommandRouter
 from minions.userbot.glue.comments import CommentCounter
 from minions.userbot.glue.comments import CounterDeps
@@ -112,6 +108,9 @@ from minions.userbot.glue.tgedit import read_feed
 from minions.userbot.glue.users import AudienceDeps
 from minions.userbot.glue.users import AudienceLog
 
+if TYPE_CHECKING:
+    from minions.userbot.core.models import Config
+
 log = logging.getLogger('userbot')
 
 # How often to log the pending videos and what each still awaits.
@@ -136,11 +135,6 @@ class Userbot:
         self.consts = load_constants(here.with_name(CONSTANTS_FILE))
         self.settings = read_json(here.with_name(CONSTANTS_FILE))
         apply_persona(self.settings)  # one persona clock, shared by all
-        keys = [*self.consts.fields.values(), *THUMB_ALIASES]
-        self._field_keys = tuple(dict.fromkeys(keys))
-        # Post-decoration picker: keeps the announce line and love/lead/arrow
-        # emoji from repeating on consecutive posts (in-memory; cosmetic).
-        self._variety = Variety()
         # State is per PROFILE (live vs test): each mode has its OWN channel
         # AND its own state files (reactions, greeter, posted, dedup), so a
         # test run
@@ -368,22 +362,18 @@ class Userbot:
                 self.audience.note_membership,
             ),
         )
-        # Drafts wait for the approver on the site: a file out, a feed in.
-        review_params = load_review_params(self.settings)
-        self.aggregator = LinkAggregator(
-            AggregatorDeps(
+        # The site composes and approves the post; the poster reads the
+        # public feed and publishes it as written.
+        poster_params = load_poster_params(self.settings)
+        self.aggregator = SitePoster(
+            PosterDeps(
                 account=self.account,
-                config=self.config,
-                consts=self.consts,
                 store=self._store('aggregator', pdir),
                 targets=self.live_targets,
                 on_posted=self.comment_watch.on_posted,
-                field_keys=self._field_keys,
-                variety=self._variety,
+                feed=read_feed(poster_params.feed_url),
+                params=poster_params,
                 mode=self.mode,
-                legacy_drafts=pdir / LEGACY_DRAFTS_FILE,
-                reviewer=SiteApprovals(review_params, pdir / OUTBOX_DIR),
-                board=review_params,
             )
         )
         # Link keeper: rewrites raw video links in the profile's channel to
@@ -450,12 +440,11 @@ class Userbot:
         )
 
     async def handle(self, msg: userchat.Msg) -> None:
-        """Dispatch one message: a /command, a comment, or aggregation.
+        """Dispatch one message: a /command or a comment.
 
-        Commands (/emojis, /preview, /status) work from ANY chat and for
-        ANYONE and always render into the source chat; the reaction engine
-        watches
-        replies to our own posts (any chat); aggregation stays source-scoped.
+        Commands (/emojis, /status) work from ANY chat and for ANYONE and
+        always render into the source chat; the reaction engine watches
+        replies to our own posts (any chat).
         """
         text = msg.text.strip().lower()
         if await self._operator_command(msg, text) or await self.router.handle(
@@ -467,8 +456,6 @@ class Userbot:
         self.audience.record_message(msg)
         if self.reactions.params.enabled:
             self.comment_watch.on_message(msg)
-        if msg.chat_id == self.config.source:
-            await self.aggregator.on_message(msg)
 
     async def _operator_command(self, msg: userchat.Msg, text: str) -> bool:
         """Run an operator-only command (the link keeper's), else False.
@@ -591,7 +578,7 @@ class Userbot:
         return render.name(found) if found is not None else ''
 
     async def status_loop(self) -> None:
-        """Periodically log pending videos, learn uptime, beat the watchdog."""
+        """Publish approved posts, learn uptime, beat the watchdog."""
         while True:
             self.next_tick = time.time() + STATUS_INTERVAL
             await asyncio.sleep(STATUS_INTERVAL)
@@ -599,9 +586,7 @@ class Userbot:
             await self._maybe_probe(now)
             if self.reactions.params.enabled:
                 self.reactions.mark_alive(now)  # learn actual on-hours
-            if self.config.approval:
-                await self.aggregator.poll(now)
-            self._log_pending()
+            await self.aggregator.poll(now)
 
     def next_probe(self) -> float:
         """Return when the liveness probe fires next (0 before the first)."""
@@ -631,19 +616,6 @@ class Userbot:
         if self.mode == 'test':
             return (self.config.test_target or self.config.source,)
         return self.config.targets
-
-    def _log_pending(self) -> None:
-        """Log each still-collecting group and which platforms it awaits."""
-        for group in self.aggregator.groups:
-            missing = [
-                p for p in self.config.platforms if p not in group.items
-            ]
-            log.info(
-                'pending %r: have [%s], still waiting for [%s]',
-                group.title,
-                ', '.join(sorted(group.items)),
-                ', '.join(missing),
-            )
 
     async def _heartbeat(self) -> None:
         """Prove end-to-end liveness, then refresh the watchdog heartbeat.
@@ -731,7 +703,7 @@ async def backup_loop(bot: Userbot, session_path: Path) -> None:
 
 
 async def main() -> None:
-    """Listen to the source chat and aggregate videos across platforms."""
+    """Run the userbot: commands, reactions and the site's approved posts."""
     configure_logging()
     load_env()
 
@@ -767,11 +739,10 @@ async def main() -> None:
     # startup inside can fail without stopping the bot from listening.
     await bot.modes.start_profile()
     log.info(
-        'Listening on %s; mode=%s posting to %s; platforms=%s',
+        'Listening on %s; mode=%s posting to %s',
         config.source,
         bot.mode,
         ','.join(str(t) for t in bot.live_targets()),
-        ','.join(config.platforms),
     )
     status_task = asyncio.create_task(bot.status_loop())
     # Gentle-to-Drive mirror: only when LOCAL_STATE_DIR redirected live state

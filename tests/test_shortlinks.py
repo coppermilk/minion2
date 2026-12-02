@@ -9,16 +9,9 @@ formula to what the worker actually serves -- not to itself.
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import pytest
 
-from minion_core.richtext import LINK
-from minions.userbot.core import config
-from minions.userbot.core import render
 from minions.userbot.core import shortlinks
-from minions.userbot.core.models import Group
-from minions.userbot.core.models import Item
 
 DOMAIN = 'daetotyoma.com'
 
@@ -107,30 +100,3 @@ def test_empty_domain_switches_the_rewrite_off() -> None:
     """No domain configured: even a recognised video keeps its URL."""
     url = KNOWN[0][0]
     assert shortlinks.short_url(url, '') == url
-
-
-def _group(url: str) -> Group:
-    """One TikTok item carrying ``url``, titled for the post."""
-    item = Item('tiktok', 'tiktok', 'Cat meets cucumber', url, '', '', 1)
-    return Group('Cat meets cucumber', {'tiktok': item})
-
-
-def test_compose_links_to_the_short_address() -> None:
-    """The rendered post carries the short address, never the raw URL."""
-    consts = config.load_constants(config.CONSTANTS_PATH)
-    assert consts.short_link_domain == DOMAIN  # the shipped constants set it
-    url, _source, code = KNOWN[0]
-    message = render.compose(_group(url), ('tiktok',), consts)
-    links = [span.ref for span in message.spans if span.kind == LINK]
-    # the footer link closes the post and is already a short address
-    assert links == [f'https://tiktok.{DOMAIN}/{code}', consts.footer.url]
-
-
-def test_compose_keeps_raw_links_when_off() -> None:
-    """With the domain blank the post links exactly where the item did."""
-    consts = config.load_constants(config.CONSTANTS_PATH)
-    off = replace(consts, short_link_domain='')
-    url = KNOWN[0][0]
-    message = render.compose(_group(url), ('tiktok',), off)
-    links = [span.ref for span in message.spans if span.kind == LINK]
-    assert links == [url, off.footer.url]

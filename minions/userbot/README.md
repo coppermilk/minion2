@@ -2,11 +2,11 @@
 
 A **Telethon** userbot -- one real Telegram **user account** over MTProto, **not**
 a Bot API bot -- that behaves like a person across several independent engines.
-Link aggregation is just one of them:
+Publishing the channel post about a new video is just one of them:
 
 | Engine | What it does |
 |--------|--------------|
-| **aggregator** | groups one Short's per-platform links and posts the collected message (with **premium / custom emoji**) to the target chat(s) |
+| **aggregator** | publishes the posts about new videos that the site composed and approved -- each once, exactly as written (with **premium / custom emoji**) -- to the target chat(s) |
 | **reactions** | reacts to / replies to people who comment on the last posts, timed and chosen so it reads as a distracted human |
 | **stories** | watches contacts' stories the way a person idly would (view + a small reaction), never a sweep |
 | **greeter** | welcome / farewell DMs to channel subscribers |
@@ -41,7 +41,7 @@ minions/userbot/
   engines/                # domain brains (Telethon-free, unit-tested)
     reactions, stories, greeter, comod, users, premium_emoji
   glue/                   # the collaborators that DO touch Telethon
-    aggregator (LinkAggregator), reactions (CommentWatch),
+    aggregator (SitePoster), reactions (CommentWatch),
     stories (StoryWatch), comod (Cabinet), users (AudienceLog),
     links (LinkKeeper), tgedit (ChannelEditor), grid (GridKeeper),
     status (StatusReport), commands (CommandRouter), profiles (ServiceModes)
@@ -50,9 +50,9 @@ minions/userbot/
 ```
 
 The principle: `core/` is pure logic/maths/IO, `engines/` are the domain brains,
-`glue/` is everything that calls Telethon, `dev/` is helpers. The aggregation
-brain (grouping, fuzzy title match, the re-post guard) lives in `core/matching.py`
-+ `core/models.py`; its Telethon side is `glue/aggregator.py`.
+`glue/` is everything that calls Telethon, `dev/` is helpers. The poster's
+pure half (the site's feed and the post's markup) is `core/siteposts.py`; its
+Telethon side is `glue/aggregator.py`.
 
 **How the host is assembled.** `Userbot` is a plain object that HOLDS one
 collaborator per service -- it does not inherit from them. Each service takes a
@@ -74,7 +74,7 @@ the chats); **`aggregator_constants.json`** carries all behaviour and content.
 |-----|---------|
 | `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` | credentials (from <https://my.telegram.org>) |
 | `TELEGRAM_PASSWORD` | optional 2FA/cloud password |
-| `SOURCE_CHAT_ID` | the chat the per-platform JSON arrives in (monitoring) |
+| `SOURCE_CHAT_ID` | the control chat: commands are answered and reports rendered here |
 | `TARGET_CHAT_ID` | target chat(s) -- **comma-separated** to post to several |
 | `TELEGRAM_SESSION_FILE` | session-file base path override (`.session` appended) |
 | `AGGREGATOR_STATE_DIR` | state-dir override |
@@ -91,8 +91,8 @@ in the section of the engine that reads it.**
 |---------|---------------|
 | `persona` | one human: timezone, waking window, silent-day chance. Fanned into every engine at load, so you tune the person in one place |
 | `runtime` | the process: watchdog, liveness probe, flood-sleep threshold |
-| `engines` | one block per engine -- `aggregator` (platforms, timeouts, the dedup/flood guards, the incoming `fields` names), `reactions`, `stories`, `greeter`, `comod`, `users` |
-| `post` | what a post looks like: author, announce lines, rows, labels, samples, `short_link_domain` (below) |
+| `engines` | one block per engine -- `aggregator` (the site's feed of approved posts: `feed_url`, `poll_sec`, `max_age_sec`), `reactions`, `stories`, `greeter`, `comod`, `users` |
+| `post` | the grid of a channel post as the grid and link keepers read it: `rows`, `column_separator`, `short_link_domain` (below). The post's wording is the site's |
 | `emoji` | the unified premium-emoji catalog, each entry tagged with its `type` |
 | `texts` | what the operator sees: `/help`, the `/status` legend and glyphs, the words that suppress a sticker |
 
@@ -106,62 +106,49 @@ one history read, no thread opened -- and rewrites
 site's inbox (kind `tg-comments`) when a count changes. A failed or empty
 read is a log line (`comments: ...`) and keeps the last file.
 
-**The approver's yes on the site (`engines.aggregator.approval`, ships
-`true`; `engines.aggregator.review`).** A finished group -- every network
-in, or the timeout run out -- is not published: the post itself (same
-text, premium emoji, links and cover) becomes a draft. No board and no
-token (daetotyoma.com task 404): every draft that waits goes into
-`outbox/post-drafts.json` (`core/review.py`, `glue/approvals.py`) as
-`{v, generated_at, drafts: [{id, title, text, links, thumb}], published:
-[{id, posts, at}]}`. nas-update relays the file to the site's inbox (kind
-`post-drafts`) when it changes. A draft's key `id` is
-`<first source message>-<draft number>`; a newer draft of the same video
-gets a new number. The approver (`audience-head`, or the owner) answers
-on the site with its `post_approve` command. The poster reads the answers
-from the public feed `review.feed_url` (`/post-approvals.json`) every
-`review.poll_sec`. A draft is published once, and only when its key is in
-`approved` AND the text there is the draft's own text, character for
-character (the draft keeps the rendered text and spans; a yes to any
-other text under its key publishes nothing and is logged). A key in
-`declined` drops the draft and rejects the title, so the video's other
-messages are not collected again. Silence publishes nothing. A feed that
-cannot be read decides nothing until the next tick. A published draft
-leaves the file and is listed under `published` with its channel post ids
-(the last 20, read back from the file after a restart). The file holds
-the site's limits: 10 drafts, 4096 characters of text, 16000 UTF-16 units
-in all. Drafts over them wait, oldest first, and are named in the log. A
-network that arrives before the answer reopens the draft: it leaves the
-file, and the group flushes again at once into a new, fuller draft under
-a new key, which the old yes does not fit. Drafts are the poster's fourth
-register (`drafts` in `userbot.db`, saved in one commit with `posted`,
-`pending` and `rejected`), survive a restart, and their source messages
-are in the dedup set, so backfill does not draft a video twice. The draft
-leaves the register before the send, so a kill mid-send cannot publish it
-twice: the video comes back as a new draft. `false` posts at once, as
-before. While approval is on the grid keeper ships `dry`: an approved post
-is not edited after it is out.
+**The site writes the post, the bot publishes it (`engines.aggregator`).**
+The post about a new video is composed on daetotyoma.com -- the announce
+phrase, the title, the short links of every network, the cover -- and
+approved there by the site's approver (daetotyoma.com task 421). The bot
+composes nothing and sends nothing back to the site. Every `poll_sec` (5
+minutes) the poster (`glue/aggregator.py` over the pure
+`core/siteposts.py`) reads the public feed `feed_url`
+(`/post-approvals.json`, `{version: 2, posts: [{id, title, text, links,
+cover, approved_at}]}` -- approved posts only) and publishes each `id` it
+has not handled yet, oldest approval first, with `cover` as the photo
+(text only when there is none or the photo fails).
 
-**Announce phrase.** A post opens with the author handle, one phrase from
-`post.announce` and the love emoji. Phrases are drawn without replacement
-(`PhraseBag` in `core/humanize.py`): a used phrase does not come back until
-every phrase of the pool has been used once, and the phrase that closed a
-round never opens the next one. The memory is one dedup mark per used phrase
-(`announce:<hash>`) in the aggregator's rows of `userbot.db`, so it survives
-restarts; editing the pool needs no migration -- a new line starts unused.
-`/preview` shows posts without the phrase.
+- **Exactly as written.** `text` carries two tags: `<tg-emoji
+  emoji-id="...">X</tg-emoji>` (a premium emoji) and `<a
+  href="...">label</a>` (a hidden, underlined link); `&amp; &lt; &gt;`
+  stand for the characters. A text with any other tag is not published.
+- **Once.** A dedup mark `sitepost:<id>:` is written to `userbot.db` and
+  flushed BEFORE the send, so a second poll or a kill mid-send cannot
+  publish the post again. Only a send that delivered nothing takes the
+  mark back, and the next poll tries again.
+- **No replay.** A post approved more than `max_age_sec` (3 days) ago is
+  never published: a bot that lost its state does not pour the feed's
+  history into the channel.
+- **A feed that cannot be read** (the site is down, another document)
+  publishes nothing and forgets nothing; it is a log line (`poster: ...`)
+  and the next tick reads again. An empty `feed_url` switches the poster
+  off.
+- Whether a post went out, the site sees for itself in the channel; a post
+  approved but missing there is shown to the approver on the site.
 
-**Short links in the post.** With `post.short_link_domain` set (it ships as
-`daetotyoma.com`), every video link in the published grid is rewritten to the
-site shortener's trackable address -- `https://<network>.<domain>/<code>`,
-where `<code>` is the first seven bytes of SHA-256 over `<network>:<id>` on a
-31-letter alphabet without `0 1 i l o` (`core/shortlinks.py`). That is the
-shortener's own naming rule, so the address is computed here offline: no
-network call, no secret, and the worker resolves a code it has not stored
-yet by hashing its own feeds the same way. The four video networks are
-rewritten (tiktok, youtube, instagram, pinterest); an intermediary such as
-`vm.tiktok.com`, a profile, a channel or any other address passes through
-untouched, as does everything when the domain is blank. The posted log keeps
-the URLs as they arrived.
+The grid keeper ships `dry`: an approved post is not edited after it is
+out.
+
+**Short links.** The post's links arrive from the site already short
+(`https://<network>.<domain>/<name>`). `post.short_link_domain` (it ships as
+`daetotyoma.com`) is how the link and grid keepers recognise such an address
+and compute one offline for an older post: `<code>` is the first seven bytes
+of SHA-256 over `<network>:<id>` on a 31-letter alphabet without `0 1 i l o`
+(`core/shortlinks.py`) -- the shortener's own naming rule, so no network
+call and no secret are needed. The four video networks are covered (tiktok,
+youtube, instagram, pinterest); an intermediary such as `vm.tiktok.com`, a
+profile, a channel or any other address passes through untouched, as does
+everything when the domain is blank.
 
 ## Link keeper (`links`, dry by default)
 
@@ -321,9 +308,9 @@ archive, skipped and failed ones stay listed with their reason.
 
 ## Grid keeper (`grid`)
 
-`glue/grid.py` over the pure `core/gridfill.py`. The aggregator posts a
-video when every network arrived or when `timeout_sec` (three hours) ran
-out, so a network published later never reached the post. Every `tick_sec`
+`glue/grid.py` over the pure `core/gridfill.py`. The site hands a post
+over when every network arrived or three hours after the first one, so a
+network published later never reached the post. Every `tick_sec`
 (15 minutes), in the persona's waking hours, the keeper reads the site's
 public posts feed `https://daetotyoma.com/posts.json` (one sketch, its
 short links by network; the site's own clustering decides what one sketch
@@ -367,7 +354,7 @@ of scalars and are the only part worth reading by eye.
   telethon.session             the MTProto session (SQLite, WAL)
   peers.db                     per-peer ledger + dedup marks, both engines
   cursors.json                 mood, session marks, daily counters, queues
-  aggregator_state.json        the posted log + groups still collecting
+  aggregator_state.json        the posted log
   greeter_state.json           the admin-log cursor and DM budget
   comod.json                   who is on which shelf
   links.json                   link keeper: mode, history cursor, edits today
@@ -501,7 +488,7 @@ without reading the log.
 ## Commands
 
 From **any** chat, rendered back into the source chat: `/help` (or `/start`),
-`/status`, `/preview`, `/emojis`, `/reactnow`, `/requeue`, `/greetnow`,
+`/status`, `/emojis`, `/reactnow`, `/requeue`, `/greetnow`,
 `/stories`, `/users`, `/comod ...`, `/propiska_shkaf_month`, `/test` / `/live`
 (switch the whole bot's profile), `/features` and `/services` (both render the
 whole `/status`, which is where the service table lives), and per-service

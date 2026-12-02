@@ -2,14 +2,13 @@
 # Proprietary -- no use without the author's prior approval.
 """Human-mimicry primitives shared by the behavioural engines.
 
-Two halves of the same kit, used by the reaction and story engines (and the
-post composer) so they read like a person, not a scheduler:
+Two halves of the same kit, used by the reaction and story engines so they
+read like a person, not a scheduler:
 
 * WHEN a person acts -- the persona's local time, heavy-tailed positive delays,
   a quiet-hours gate, and a deterministic-per-date "silent day" roll.
 * WHICH thing a person picks -- favourites (``weighted_choice``) and
-  anti-repetition (``recency_penalty`` weight, and ``Variety`` for no
-  back-to-back repeats).
+  anti-repetition (the ``recency_penalty`` weight).
 
 Everything is a pure function over primitives (a timezone offset, a
 probability, an injected RNG) -- no Telethon, no state -- so it is trivially
@@ -18,14 +17,12 @@ unit-testable and callable from any params object.
 
 from __future__ import annotations
 
-import hashlib
 import math
 import random
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 from typing import TYPE_CHECKING
-from typing import Protocol
 from typing import TypeVar
 
 if TYPE_CHECKING:
@@ -151,86 +148,3 @@ def weighted_choice(
         if upto >= threshold:
             return item
     return items[-1]
-
-
-class Variety:
-    """Pick from small pools like a person: no back-to-back repeats.
-
-    A person does not use the identical announce line or lead emoji on two
-    posts in a row, which is exactly what a plain ``random.choice`` does now
-    and then. This wraps an RNG and a per-pool memory of the last pick, and
-    suppresses that pick next time (uniform among the rest). In-memory only --
-    cosmetic variety, so a restart may repeat once, which does not matter.
-    """
-
-    def __init__(self, rng: random.Random | None = None) -> None:
-        """Use ``rng`` (default a fresh one) and start with no history."""
-        self._rng = rng or random.Random()  # noqa: S311 -- variety, not crypto
-        self._last: dict[str, object] = {}
-
-    def pick(self, key: str, items: Sequence[T]) -> T:
-        """Return an item from ``items``, avoiding the last one for ``key``."""
-        if len(items) <= 1:
-            return items[0]
-        last = self._last.get(key)
-        weights = [0.0 if item == last else 1.0 for item in items]
-        chosen = weighted_choice(self._rng, items, weights)
-        self._last[key] = chosen
-        return chosen
-
-
-class Marks(Protocol):
-    """The slice of a ``StateStore`` a ``PhraseBag`` keeps its memory in."""
-
-    def mark(self, key: str) -> bool:
-        """Record ``key``; True if it was new."""
-
-    def marked(self, key: str) -> bool:
-        """Whether ``key`` is recorded."""
-
-    def drop_marks(self, prefix: str) -> None:
-        """Forget every key under ``prefix``."""
-
-
-class PhraseBag:
-    """Draw a pool's phrases without replacement, remembered on disk.
-
-    ``Variety`` only stops back-to-back repeats, and it forgets on restart.
-    That is fine for an emoji, not for a confession: the channel's announce
-    pool is 33 first-person lines, a new video comes every few days, and a
-    line seen twice reads as fake (task 213, audit #877 found five pairs).
-    So a used phrase stays out until every phrase of the pool has been used
-    once. The memory is one dedup mark per used phrase (keyed by a hash of
-    its text, so editing the pool needs no migration: a new line starts
-    unused, a removed line's mark is simply never asked about).
-
-    When a draw empties the bag, the bag is refilled with the phrase just
-    drawn still marked, so the first post of the next round cannot repeat
-    the last post of this one.
-    """
-
-    def __init__(
-        self, marks: Marks, prefix: str, rng: random.Random | None = None
-    ) -> None:
-        """Keep the memory in ``marks`` under ``prefix``."""
-        self._marks = marks
-        self._prefix = prefix
-        self._rng = rng or random.Random()  # noqa: S311 -- variety, not crypto
-
-    def _key(self, phrase: str) -> str:
-        digest = hashlib.sha256(phrase.encode()).hexdigest()[:16]
-        return f'{self._prefix}{digest}'
-
-    def draw(self, pool: Sequence[str]) -> str:
-        """Return an unused phrase of ``pool``, marked used ('' if none)."""
-        phrases = [p for p in dict.fromkeys(pool) if p]
-        if not phrases:
-            return ''
-        unused = [p for p in phrases if not self._marks.marked(self._key(p))]
-        chosen = self._rng.choice(unused or phrases)
-        self._marks.mark(self._key(chosen))
-        if all(self._marks.marked(self._key(p)) for p in phrases):
-            self._marks.drop_marks(self._prefix)
-            if len(phrases) > 1:
-                self._marks.mark(self._key(chosen))
-        return chosen

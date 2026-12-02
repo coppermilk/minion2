@@ -97,7 +97,7 @@ class ServiceModes:
         self.save()
         await self.stop_profile()
         self.bot.build_profile()
-        await self.start_profile(source_backfill=False)
+        await self.start_profile()
         log.info('service %s -> %s', name, mode)
         await self.bot.say(f'{name}: {mode}')
 
@@ -116,7 +116,7 @@ class ServiceModes:
         await self.stop_profile()
         self.bot.build_profile()
         self.save()
-        await self.start_profile(source_backfill=False)
+        await self.start_profile()
         known = await self.bot.peer_actors()
         targets = self.bot.live_targets()
         dest = ', '.join(
@@ -127,13 +127,8 @@ class ServiceModes:
         )
         log.info('mode -> %s, posting to %s', self.bot.mode, targets)
 
-    async def start_profile(self, *, source_backfill: bool = True) -> None:
-        """Hydrate the active profile and start its background loops.
-
-        ``source_backfill`` re-scans the source for missed videos -- wanted at
-        boot, but skipped on a live<->test switch so entering test never dumps
-        a burst of recent videos into the test channel.
-        """
+    async def start_profile(self) -> None:
+        """Hydrate the active profile and start its background loops."""
         bot = self.bot
         bot.aggregator.restore()
         try:
@@ -143,10 +138,9 @@ class ServiceModes:
         except Exception:
             log.exception('reactions: startup step failed; listening anyway')
         # Bring the loops up IMMEDIATELY so the greeter, stories and comment
-        # rescan are live at once. The heavy catch-up (comment history and, at
-        # boot, missed videos) runs concurrently in its own task instead of
-        # blocking startup, so the bot does not sit silent through a long
-        # backfill.
+        # rescan are live at once. The heavy catch-up (comment history) runs
+        # concurrently in its own task instead of blocking startup, so the
+        # bot does not sit silent through a long backfill.
         bot.greeter_task = asyncio.create_task(bot.greeter.loop())
         bot.rescan_task = asyncio.create_task(bot.comment_watch.rescan_loop())
         bot.stories_task = asyncio.create_task(bot.story_watch.loop())
@@ -154,16 +148,13 @@ class ServiceModes:
         bot.tgedit_task = asyncio.create_task(bot.tgedit.loop())
         bot.grid_task = asyncio.create_task(bot.grid.loop())
         bot.comments_task = asyncio.create_task(bot.comments.loop())
-        bot.startup_task = asyncio.create_task(
-            self._startup_backfill(source_backfill=source_backfill)
-        )
+        bot.startup_task = asyncio.create_task(self._startup_backfill())
 
-    async def _startup_backfill(self, *, source_backfill: bool) -> None:
-        """Catch up on existing comments and missed videos in the background.
+    async def _startup_backfill(self) -> None:
+        """Catch up on existing comments in the background.
 
         Run off the startup path so the loops and the live event handler are
-        already serving while this scans comment history and (at boot) the
-        source for missed videos.
+        already serving while this scans comment history.
         """
         bot = self.bot
         try:
@@ -171,11 +162,6 @@ class ServiceModes:
             await bot.comment_watch.seed_comments()
         except Exception:
             log.exception('reactions: startup backfill failed; listening on')
-        if source_backfill:
-            try:
-                await bot.aggregator.backfill()
-            except Exception:
-                log.exception('video backfill failed; listening anyway')
 
     async def stop_profile(self) -> None:
         """Cancel the active profile's timers and loops (before a switch)."""
@@ -183,7 +169,6 @@ class ServiceModes:
         bot.comment_watch.cancel()
         bot.story_watch.cancel()
         bot.audience.close()
-        bot.aggregator.cancel()
         for task in (
             bot.startup_task,
             bot.greeter_task,

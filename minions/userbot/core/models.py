@@ -1,25 +1,17 @@
 # Copyright (C) 2026 Artem Herych. All rights reserved.
 # Proprietary -- no use without the author's prior approval.
-"""Value types and small time helpers shared across the aggregator.
+"""Value types and small time helpers shared across the userbot.
 
-Extracted from ``main`` so the dataclasses (Config, Item, Group, Posted,
-Consts) and the timestamp helpers live in one dependency-free place that the
-other aggregator modules can import without pulling in Telethon.
+The dataclasses (Config, Posted, Emoji, Consts) and the timestamp helper
+live in one dependency-free place that the other modules can import
+without pulling in Telethon.
 """
 
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass
-from dataclasses import field
 from datetime import UTC
 from datetime import datetime
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    import asyncio
-
-    from minion_core.richtext import Span
 
 
 def iso(ts: float) -> str:
@@ -27,111 +19,13 @@ def iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
-def parse_iso(text: str) -> float:
-    """Return an ISO-8601 UTC string as a unix timestamp; NOW if unreadable.
-
-    Not 0, and the difference matters: the only caller is the re-post guard,
-    which asks ``now - parse_iso(post.at) <= window``. Reading a corrupt
-    stamp as now makes that record look freshly posted and BLOCKS the
-    re-post; reading it as 0 would make it ancient and let a duplicate
-    through. A state file damaged mid-write should cost a missed post, not a
-    double one, so the guard errs shut.
-    """
-    try:
-        return datetime.fromisoformat(text).timestamp()
-    except (ValueError, TypeError):
-        return time.time()
-
-
-# The incoming-message JSON keys, so a typo in the API can be fixed in the
-# constants file (the "fields" object) without touching code.
-DEFAULT_FIELDS = {
-    'action': 'action',
-    'caption': 'caption',
-    'platform': 'platform',
-    'link': 'link',
-    'thumbnail': 'thumnailUrl',
-    'duration': 'duration',
-    # Optional: who submitted the video. Absent -> '' (one global bucket, the
-    # old single-sender behaviour); present -> videos group per sender, so two
-    # people's similar titles never collapse into one post.
-    'username': 'username',
-}
-# Thumbnail key spellings seen in the wild; any is accepted (optional field).
-THUMB_ALIASES = ('thumbnail', 'thumbnailUrl', 'thumnailUrl')
-
-
 @dataclass(frozen=True)
 class Config:
-    """Runtime settings for the aggregator, all resolved from the env."""
+    """The chats the bot works in, all resolved from the env."""
 
     source: int
     targets: tuple[int, ...]
     test_target: int  # TEST_CHAT_ID: where posts go in test mode (0 = unset)
-    platforms: tuple[str, ...]
-    threshold: float
-    timeout: float
-    backfill: int
-    max_duration: int
-    # Do not re-post a video whose title is >= threshold similar to a recent
-    # post. Guards against the source re-delivering the same video (new message
-    # ids -- e.g. an upstream re-emit after the chat's auto-delete clears the
-    # old ones), which the per-message-id guard cannot catch. Two windows, and
-    # a match in EITHER one blocks the re-post:
-    #   repost_guard      -- time window in seconds (0 disables this window).
-    #   repost_guard_count -- how many of the most recent posted videos to
-    #                         guard against, regardless of time (0 disables).
-    # The count window is clock-independent, so it holds through restarts and
-    # source floods that the time window can miss.
-    repost_guard: float
-    repost_guard_count: int
-    # The owner signs off every post: a finished group goes to the source
-    # chat as a draft, and only a reply of yes publishes it -- once, exactly
-    # as drafted. Last, with a default, so positional Config(...) stays valid.
-    approval: bool = False
-
-
-@dataclass(frozen=True)
-class Item:
-    """One platform's message about a video."""
-
-    key: str  # normalized platform, e.g. 'youtube'
-    platform: str  # display name as received
-    title: str
-    url: str
-    thumbnail: str
-    duration: str
-    msg_id: int
-    username: str = ''  # who submitted it (optional); '' = unknown
-
-
-@dataclass
-class Group:
-    """A set of platform items believed to be the same video."""
-
-    title: str
-    items: dict[str, Item] = field(default_factory=dict)
-    msg_ids: set[int] = field(default_factory=set)
-    created_at: float = field(default_factory=time.time)
-    task: asyncio.Task[None] | None = None
-    # Last, so positional Group(title, items, ...) calls are unchanged.
-    username: str = ''  # the submitter, so groups never cross senders
-
-
-@dataclass(frozen=True)
-class Draft:
-    """A finished post waiting for the approver's answer on the site.
-
-    The post is kept as it was SHOWN -- text, spans, cover -- not as the
-    group it came from: what goes out on yes is what the approver read,
-    never a fresh render with another announce phrase or emoji.
-    """
-
-    draft_id: int  # the draft's number (its key on the site: core/review)
-    group: Group
-    text: str
-    spans: tuple[Span, ...]
-    thumb: str
 
 
 @dataclass(frozen=True)
@@ -141,7 +35,9 @@ class Posted:
     title: str
     at: float  # unix epoch, UTC -- ISO is a RENDERING, made in status.py
     links: dict[str, str]  # platform -> url
-    msg_ids: list[int]  # the source messages consumed by this post
+    # Source messages a post consumed when this bot still collected the
+    # links itself; empty for every post since (the column stays).
+    msg_ids: list[int]
 
 
 @dataclass(frozen=True)
@@ -164,19 +60,6 @@ class Comment:
     # about a comment the rescan dug up from last week. 0 means the date was
     # unreadable, which reads as fresh.
     at: float = 0.0
-
-
-@dataclass(frozen=True)
-class Footer:
-    """The closing line of a video post: plain lead-in text, then one link.
-
-    Empty ``text`` = no footer. Non-ASCII, so it lives in the JSON
-    (``post.footer``), not here.
-    """
-
-    text: str = ''
-    label: str = ''
-    url: str = ''
 
 
 @dataclass(frozen=True)
@@ -204,21 +87,8 @@ class Emoji:
 
 @dataclass(frozen=True)
 class Consts:
-    """Randomizable texts and emoji for the post, loaded from JSON."""
+    """Texts, icons and emoji the bot shows, loaded from JSON."""
 
-    fields: dict[str, str]
-    action_value: str
-    author: str
-    announce: list[str]
-    love: list[Emoji]
-    lead: list[Emoji]  # random premium emoji that leads the caption line
-    arrow_down: list[Emoji]
-    view_label: list[str]
-    column_separator: str
-    rows: list[list[str]]
-    platform_emoji: dict[str, Emoji]
-    sample_short: str
-    sample_long: str
     status_help: str  # the /status legend (expected behaviour), from JSON
     help_text: str  # the /help menu (plain-language command list), from JSON
     help_hint: str  # nudge shown for an unknown /command, from JSON
@@ -233,14 +103,3 @@ class Consts:
     # tests/test_status.py holds the guard that keeps the two in step.
     status: dict[str, str]
     emoji_all: list[Emoji]  # the whole catalog, in file order
-    # The link domain of the site's shortener (``daetotyoma.com``): every
-    # video link in the post is rewritten to its trackable short address,
-    # ``<network>.<domain>/<code>``, by ``core/shortlinks``. Empty = off, the
-    # links go out as they arrived. Last, with a default, so the positional
-    # ``Consts(...)`` constructions elsewhere stay valid.
-    short_link_domain: str = ''
-    # The last line of a post that carries the link grid (the "View" rows):
-    # a lead-in and one link (the brands' way in, ``tg-collabs?s=tg-post``).
-    # Posts without links get none. Default = off, for the same positional
-    # ``Consts(...)`` reason as above.
-    footer: Footer = Footer()
