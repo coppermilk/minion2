@@ -527,53 +527,13 @@ class StatusReport:
             f'{b} posting {self.arrow()} {dest}',
         ]
 
-    def _guard_desc(self) -> str:
-        """One-line summary of the active re-post guard windows.
-
-        Shows both windows so the operator can confirm dedup is armed: the
-        time window (e.g. '7d') and the count window (e.g. 'last 5'). Each
-        reads 'off' when its knob is 0; 'off' overall when both are.
-        """
-        secs = self.bot.config.repost_guard
-        count = self.bot.config.repost_guard_count
-        time_part = self._span(secs) if secs > 0 else 'off'
-        count_part = f'last {count}' if count > 0 else 'off'
-        if secs <= 0 and count <= 0:
-            return 'off'
-        return f'{time_part}/{count_part}'
-
     def _videos_lines(self) -> list[str]:
-        """Videos: counts on the header, then pending + recent posts."""
+        """Videos: the count on the header, then the recent posts."""
         b = self.bullet()
-        window = self._span(self.bot.config.timeout)
         poster = self.bot.aggregator
         lines = [
-            self._header(
-                'videos',
-                'Videos',
-                f'pending {len(poster.groups)} (timeout {window})',
-                f'posted {len(poster.posted)}',
-                f'rejected {len(poster.rejected)}',
-                f'guard {self._guard_desc()}',
-            )
+            self._header('videos', 'Videos', f'posted {len(poster.posted)}')
         ]
-        for group in poster.groups:
-            have = ', '.join(sorted(group.items)) or '-'
-            missing = (
-                ', '.join(
-                    p
-                    for p in self.bot.config.platforms
-                    if p not in group.items
-                )
-                or 'complete'
-            )
-            left = self.bot.config.timeout - (time.time() - group.created_at)
-            who = f' ({group.username})' if group.username else ''
-            lines.append(
-                f'{b} "{trim(group.title)}"{who}'
-                f' have [{have}] wait [{missing}]'
-                f' {self.arrow()} ~{self._span(left)}'
-            )
         lines.extend(
             f'{b} "{trim(post.title)}" {b} {_day(post.at)}'
             f' {b} {len(post.links)} links'
