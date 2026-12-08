@@ -307,7 +307,7 @@ def test_a_post_of_the_new_form_is_left() -> None:
 
 
 def test_a_body_under_the_grid_is_not_touched() -> None:
-    """A late network joins the grid; the head and the body stay as they were."""
+    """A late network joins the grid; the body under it stays."""
     body = '\nBody under the grid, written by hand.'
     raw = _vendor(_message(('tiktok',)))
     raw.message += body
