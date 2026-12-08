@@ -14,26 +14,30 @@ import asyncio
 import json
 from dataclasses import dataclass
 from dataclasses import field
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from typing import Any
 
 import pytest
 
 from minion_core import richtext
 from minion_core.adapters import feed as feeds
+from minion_core.adapters import userchat
 from minions.userbot.core import siteposts
 from minions.userbot.core.siteposts import PosterParams
 from minions.userbot.core.state import DB_NAME
 from minions.userbot.core.state import Database
 from minions.userbot.glue import aggregator
+from tests.conftest import install_telethon_stub
+from tests.test_userchat import _gate
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from minion_core.adapters import userchat
-
 TARGET = -1002
 NOW = 1_800_000_000.0
 HOUR = 3600.0
+SENT_ID = 55
 APPROVED = '2027-01-15T07:00:00Z'  # one hour before NOW
 SHORT = 'https://tiktok.daetotyoma.com/kot'
 MARKUP = (
@@ -65,9 +69,17 @@ class _Account:
 
     photo_ok: bool = True
     text_ok: bool = True
+    poll_ok: bool = True
     sent: list[tuple[str, int, str, userchat.Text]] = field(
         default_factory=list
     )
+    polls: list[tuple[int, str, tuple[str, ...]]] = field(default_factory=list)
+
+    async def send_poll(
+        self, chat: int, question: str, options: tuple[str, ...]
+    ) -> int:
+        self.polls.append((chat, question, tuple(options)))
+        return 700 + len(self.polls) if self.poll_ok else 0
 
     async def send_photo(
         self, chat: int, photo: str, text: userchat.Text
@@ -322,3 +334,133 @@ def test_the_shipped_constants_point_at_the_site() -> None:
     post = settings['post']
     assert isinstance(post, dict)
     assert sorted(post) == ['column_separator', 'rows', 'short_link_domain']
+
+
+# ------------------------------------------------------- the polls
+
+
+def _poll(key: str = 'poll-ab12cd34', **over: object) -> dict[str, object]:
+    return {
+        'id': key,
+        'kind': 'poll',
+        'question': 'Cat or vacuum?',
+        'options': ['Cat', 'Vacuum'],
+        'approved_at': APPROVED,
+        **over,
+    }
+
+
+def test_a_poll_is_read_without_a_text() -> None:
+    """kind=poll carries its question and options, no text, no cover."""
+    (post,) = siteposts.parse_feed(_feed(_poll()))
+    assert post.poll == siteposts.SitePoll('Cat or vacuum?', ('Cat', 'Vacuum'))
+    assert (post.markup, post.cover) == ('', '')
+
+
+@pytest.mark.parametrize(
+    'bad',
+    [
+        {'question': ''},
+        {'question': 'q' * 256},
+        {'options': ['only one']},
+        {'options': [str(i) for i in range(11)]},
+        {'options': ['ok', '']},
+        {'options': ['ok', 'x' * 101]},
+        {'options': ['ok', 7]},
+        {'options': 'Cat,Vacuum'},
+        {'id': '../x'},
+    ],
+)
+def test_an_unsound_poll_is_skipped_not_trimmed(
+    bad: dict[str, object],
+) -> None:
+    """Out of Telegram's limits: not published; the next item still is."""
+    feed = _feed({**_poll(), **bad}, _item())
+    assert [p.key for p in siteposts.parse_feed(feed)] == ['n23x885']
+
+
+def test_the_limits_themselves_are_allowed() -> None:
+    """255 / 100 characters and 2 / 10 options are the inclusive edges."""
+    edge = _poll(question='q' * 255, options=['o' * 100] * 10)
+    (post,) = siteposts.parse_feed(_feed(edge))
+    assert post.poll is not None
+    assert len(post.poll.options) == siteposts.OPTIONS_MAX
+
+
+def test_an_approved_poll_goes_out_once(tmp_path: Path) -> None:
+    """One send_poll, no text or photo, one record, one hand-off."""
+    rig = _Rig(tmp_path, _feed(_poll()))
+    poster = rig.poster()
+    asyncio.run(poster.poll(NOW))
+    asyncio.run(poster.poll(NOW + HOUR))
+    assert rig.account.polls == [(TARGET, 'Cat or vacuum?', ('Cat', 'Vacuum'))]
+    assert rig.account.sent == []
+    assert rig.handed == [(TARGET, 701)]
+    assert [p.title for p in poster.posted] == ['Cat or vacuum?']
+
+
+def test_a_poll_is_marked_before_it_is_sent(tmp_path: Path) -> None:
+    """A kill mid-send must not publish the poll again: mark first."""
+    rig = _Rig(tmp_path, _feed(_poll()))
+    seen: list[bool] = []
+    poster = rig.poster()
+    send = rig.account.send_poll
+
+    async def spy(chat: int, question: str, options: tuple[str, ...]) -> int:
+        seen.append(poster.deps.store.marked('sitepost:poll-ab12cd34:'))
+        return await send(chat, question, options)
+
+    rig.account.send_poll = spy  # type: ignore[method-assign]
+    asyncio.run(poster.poll(NOW))
+    assert seen == [True]
+
+
+def test_a_poll_that_did_not_land_is_tried_again(tmp_path: Path) -> None:
+    """Nothing delivered takes the mark back, as for a post."""
+    rig = _Rig(tmp_path, _feed(_poll()), account=_Account(poll_ok=False))
+    poster = rig.poster()
+    asyncio.run(poster.poll(NOW))
+    assert (poster.posted, rig.handed) == ([], [])
+    rig.account.poll_ok = True
+    asyncio.run(poster.poll(NOW + HOUR))
+    assert len(poster.posted) == 1
+
+
+def test_an_old_poll_is_never_published(tmp_path: Path) -> None:
+    """The three-day rule holds for polls: no replay after a lost memory."""
+    old = _poll(approved_at='2027-01-10T00:00:00Z')
+    rig = _Rig(tmp_path, _feed(old))
+    asyncio.run(rig.poster().poll(NOW))
+    assert rig.account.polls == []
+
+
+def test_send_poll_builds_an_anonymous_single_answer_poll() -> None:
+    """Poll fields: anonymous, one answer, no quiz; option ids are bytes.
+
+    The vendor is stubbed (tests/conftest.py); the field names were also
+    run against the real Telethon 1.46.0 of uv.lock when this was written.
+    """
+    install_telethon_stub()
+
+    class Client:
+        got: Any = None
+
+        async def send_message(self, chat: int, **kw: object) -> object:
+            self.got = kw['file']
+            return SimpleNamespace(id=SENT_ID)
+
+    client = Client()
+    account = userchat.Account(client, _gate())
+    sent = asyncio.run(account.send_poll(TARGET, 'Q?', ('a', 'b')))
+    poll = client.got.args[0]
+    assert sent == SENT_ID
+    assert (poll.public_voters, poll.multiple_choice, poll.quiz) == (
+        False,
+        False,
+        False,
+    )
+    assert poll.question.args == ('Q?', [])
+    assert [(a.args[0].args[0], a.option) for a in poll.answers] == [
+        ('a', b'\x00'),
+        ('b', b'\x01'),
+    ]

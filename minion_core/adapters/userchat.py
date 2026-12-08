@@ -445,6 +445,37 @@ class Account:
         )
         return _sent_id(sent)
 
+    async def send_poll(
+        self, chat: int, question: str, options: Sequence[str]
+    ) -> int:
+        """Send an anonymous, single-answer poll; 0 when it did not go out.
+
+        Never a quiz, never multiple choice, never public voters: a
+        channel shows no open votes anyway. ``hash=0`` is the field
+        Telethon's Poll requires and the server fills in.
+        """
+        from telethon.tl.types import InputMediaPoll
+        from telethon.tl.types import Poll
+        from telethon.tl.types import PollAnswer
+        from telethon.tl.types import TextWithEntities
+
+        poll = Poll(
+            id=0,
+            question=TextWithEntities(question, []),
+            answers=[
+                PollAnswer(TextWithEntities(text, []), option=bytes([i]))
+                for i, text in enumerate(options)
+            ],
+            hash=0,
+            public_voters=False,
+            multiple_choice=False,
+            quiz=False,
+        )
+        sent = await self._call(
+            WRITE, self.client.send_message(chat, file=InputMediaPoll(poll))
+        )
+        return _sent_id(sent)
+
     async def dm(self, user_id: int, text: Text) -> bool:
         """Send a direct message; False when it was refused or capped.
 
