@@ -287,6 +287,38 @@ def test_a_post_without_a_grid_is_left() -> None:
     assert _plan(post, SHORT).reason == gridfill.NOT_A_GRID
 
 
+def test_a_post_of_the_new_form_is_left() -> None:
+    """Title, one line of word links, body: no premium cell, not a grid."""
+    title, body = 'Sketch title', 'The body, two lines.\nSecond line.'
+    links = 'Watch: TikTok \u00b7 YouTube'
+    text = f'{title}\n\n{links}\n\n{body}'
+    tiktok = text.index('TikTok')
+    youtube = text.index('YouTube')
+    raw = _Message(
+        1190,
+        text,
+        [
+            _TextUrl(_units(text[:tiktok]), len('TikTok'), SHORT['tiktok']),
+            _TextUrl(_units(text[:youtube]), len('YouTube'), SHORT['youtube']),
+        ],
+    )
+    got = _plan(userchat._linked(raw), SHORT)
+    assert (got.reason, got.added) == (gridfill.NOT_A_GRID, ())
+
+
+def test_a_body_under_the_grid_is_not_touched() -> None:
+    """A late network joins the grid; the head and the body stay as they were."""
+    body = '\nBody under the grid, written by hand.'
+    raw = _vendor(_message(('tiktok',)))
+    raw.message += body
+    post = userchat._linked(raw)
+    got = _plan(post, SHORT)
+    assert got.added == ('youtube', 'instagram', 'pinterest')
+    assert got.text.endswith(FOOTER_LABEL + body)
+    cut = raw.message.index('View')
+    assert got.text[:cut] == raw.message[:cut]
+
+
 def test_foreign_formatting_inside_the_grid_skips_the_post() -> None:
     """A bold over the grid would be cut by the reflow: skipped."""
     raw = _vendor(_message(('tiktok',)))
