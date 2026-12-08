@@ -39,6 +39,10 @@ from minion_core.richtext import Span
 from minions.userbot.engines.premium_emoji import PremiumMessage
 
 FEED_VERSION = 2
+# Telegram's limits for a poll; the site checks the same before approval.
+QUESTION_MAX = 255
+OPTION_MAX = 100
+OPTIONS_MIN, OPTIONS_MAX = 2, 10
 _KEY_RE = re.compile(r'[a-z0-9-]{1,64}')
 _TAG_RE = re.compile(
     r'<tg-emoji emoji-id="(?P<id>\d+)">(?P<glyph>[^<]*)</tg-emoji>'
@@ -58,8 +62,19 @@ class PosterParams:
 
 
 @dataclass(frozen=True)
+class SitePoll:
+    """An approved poll: anonymous, one answer, no quiz -- only these."""
+
+    question: str
+    options: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class SitePost:
-    """One approved post: its key, the text to send, the cover, when."""
+    """One approved post: its key, the text to send, the cover, when.
+
+    A poll (feed ``kind`` ``poll``) carries ``poll`` and no text.
+    """
 
     key: str
     title: str
@@ -67,6 +82,7 @@ class SitePost:
     links: dict[str, str]
     cover: str  # '' = no cover, the post goes out as text
     approved_at: float  # epoch; 0 when the feed's date is unreadable
+    poll: SitePoll | None = None
 
 
 def parse_feed(raw: str) -> list[SitePost]:
@@ -93,6 +109,8 @@ def _post(item: dict[str, object]) -> SitePost | None:
     key, text = item.get('id'), item.get('text')
     if not isinstance(key, str) or not _KEY_RE.fullmatch(key):
         return None
+    if item.get('kind') == 'poll':
+        return _poll_post(key, item)
     if not isinstance(text, str) or not text:
         return None
     links = item.get('links')
@@ -110,6 +128,34 @@ def _post(item: dict[str, object]) -> SitePost | None:
         if isinstance(cover, str) and cover.startswith('https://')
         else '',
         approved_at=_epoch(item.get('approved_at')),
+    )
+
+
+def _poll_post(key: str, item: dict[str, object]) -> SitePost | None:
+    """Return a ``kind: poll`` item as a SitePost; None when it is unsound.
+
+    Out-of-limit or malformed polls are skipped, not trimmed: the site
+    approved exactly this wording, so anything else must not go out.
+    """
+    question, options = item.get('question'), item.get('options')
+    if not isinstance(question, str) or not 0 < len(question) <= QUESTION_MAX:
+        return None
+    if (
+        not isinstance(options, list)
+        or not OPTIONS_MIN <= len(options) <= OPTIONS_MAX
+        or not all(
+            isinstance(o, str) and 0 < len(o) <= OPTION_MAX for o in options
+        )
+    ):
+        return None
+    return SitePost(
+        key=key,
+        title=question,
+        markup='',
+        links={},
+        cover='',
+        approved_at=_epoch(item.get('approved_at')),
+        poll=SitePoll(question, tuple(options)),
     )
 
 

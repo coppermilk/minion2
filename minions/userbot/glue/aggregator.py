@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from minions.userbot.core import state
+    from minions.userbot.core.siteposts import SitePoll
     from minions.userbot.core.siteposts import SitePost
     from minions.userbot.engines.premium_emoji import PremiumMessage
 
@@ -106,14 +107,9 @@ class SitePoster:
                 post.title,
             )
             return
-        try:
-            message = siteposts.message_of(post.markup)
-        except ValueError as exc:
-            log.warning(
-                'poster: %s %r: %s; not posting', post.key, post.title, exc
-            )
+        posts = await self._deliver(post)
+        if posts is None:
             return
-        posts = await self._deliver_post(message, post.cover)
         if not posts:
             log.warning('poster: %s %r did not go out', post.key, post.title)
             store.drop_marks(_mark(post))
@@ -146,6 +142,32 @@ class SitePoster:
                 posts.append((target, post_id))
             else:
                 log.warning('send to %s did not go out', target)
+        return posts
+
+    async def _deliver(self, post: SitePost) -> list[tuple[int, int]] | None:
+        """Send a poll or a post; None when its text is unreadable."""
+        if post.poll is not None:
+            return await self._deliver_poll(post.poll)
+        try:
+            message = siteposts.message_of(post.markup)
+        except ValueError as exc:
+            log.warning(
+                'poster: %s %r: %s; not posting', post.key, post.title, exc
+            )
+            return None
+        return await self._deliver_post(message, post.cover)
+
+    async def _deliver_poll(self, poll: SitePoll) -> list[tuple[int, int]]:
+        """Send the poll to every target; return (target, id) delivered."""
+        posts: list[tuple[int, int]] = []
+        for target in self.deps.targets():
+            post_id = await self.deps.account.send_poll(
+                target, poll.question, poll.options
+            )
+            if post_id:
+                posts.append((target, post_id))
+            else:
+                log.warning('poll to %s did not go out', target)
         return posts
 
     async def _send_post(
