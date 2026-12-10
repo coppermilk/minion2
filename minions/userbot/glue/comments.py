@@ -4,7 +4,8 @@
 
 The Telethon side of ``core/comments``: every ``COUNT_SEC`` it reads the
 channel's last ``POSTS`` posts -- one history read, no thread is opened --
-and rewrites ``outbox/tg-comments.json``. nas-update relays the file only
+and rewrites ``outbox/tg-comments.json`` and each thread's text to
+``outbox/tg-comment-texts.json`` (no author). nas-update relays the file only
 when its meaning changes (``generated_at`` is not part of it), so a quiet
 channel sends nothing. A failed read is logged and leaves the last file in
 place: the site keeps the last known counts with their time.
@@ -35,6 +36,8 @@ COUNT_SEC = 30 * 60
 # The site's telegram tool shows the last 50 posts by default; 30 covers
 # every post about a video of the last two months.
 POSTS = 30
+# Comments read per post thread; the site keeps at most 200 in all.
+THREAD_READ = 100
 
 
 @dataclass(frozen=True)
@@ -78,9 +81,68 @@ class CommentCounter:
         per_post = comments.counts(posts)
         data = json.dumps(comments.body(per_post, now), indent=1)
         atomic_write(self.deps.outbox / comments.OUTBOX_FILE, data.encode())
+        await self.write_texts(per_post, now)
         log.info(
             'comments: %d post(s) take comments, %d comment(s) in all',
             len(per_post),
             sum(per_post.values()),
         )
         return True
+
+    async def write_texts(self, per_post: dict[str, int], now: float) -> bool:
+        """Rewrite ``outbox/tg-comment-texts.json`` with the comments' text.
+
+        A post whose thread cannot be read keeps the last file as it is:
+        dropping its comments would tell the site they were deleted. The
+        file is left alone when only the time changed, so the relay sends
+        only real changes.
+        """
+        rows = await self._threads(per_post)
+        if rows is None:
+            return False
+        body = comments.text_body(rows, now)
+        path = self.deps.outbox / comments.TEXTS_FILE
+        if path.exists() and _same(path, body):
+            return False
+        atomic_write(path, json.dumps(body, indent=1).encode())
+        log.info('comments: %d text(s) written', comments.text_count(body))
+        return True
+
+    async def _threads(
+        self, per_post: dict[str, int]
+    ) -> dict[int, list[dict[str, object]]] | None:
+        """Each commented post's comments, oldest first; None on a failure."""
+        rows: dict[int, list[dict[str, object]]] = {}
+        for key, count in per_post.items():
+            post = int(key)
+            thread = (
+                await self.deps.account.discussion_thread(
+                    self.deps.channel(), post
+                )
+                if count
+                else None
+            )
+            if count and thread is None:
+                log.warning('comments: thread of %d unreadable', post)
+                return None
+            if thread is None:
+                continue
+            chat, root = thread
+            got = await self.deps.account.history(
+                chat, userchat.Slice(limit=THREAD_READ, under=root)
+            )
+            if not got:
+                log.warning('comments: thread of %d read empty', post)
+                return None
+            mapped = [comments.entry(post, root, m) for m in reversed(got)]
+            rows[post] = [e for e in mapped if e]
+        return rows
+
+
+def _same(path: Path, body: dict[str, object]) -> bool:
+    """Tell whether the file differs from ``body`` by time only."""
+    try:
+        old = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+    return {**old, 'generated_at': 0} == {**body, 'generated_at': 0}
