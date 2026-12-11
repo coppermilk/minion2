@@ -87,6 +87,14 @@ class _Account:
         self.sent.append(('photo', chat, photo, text))
         return 900 + len(self.sent) if self.photo_ok else 0
 
+    draft_ok: bool = True
+
+    async def send_copy(
+        self, chat: int, draft: tuple[str, int], text: userchat.Text
+    ) -> int:
+        self.sent.append(('draft', chat, f'{draft[0]}/{draft[1]}', text))
+        return 900 + len(self.sent) if self.draft_ok else 0
+
     async def send(self, chat: int, text: userchat.Text) -> int:
         self.sent.append(('text', chat, '', text))
         return 900 + len(self.sent) if self.text_ok else 0
@@ -464,3 +472,87 @@ def test_send_poll_builds_an_anonymous_single_answer_poll() -> None:
         ('a', b'\x00'),
         ('b', b'\x01'),
     ]
+
+
+# ------------------------------------------------- a post from @draft_tg
+
+DRAFT = {'chat': 'draft_tg', 'msg_id': 77}
+
+
+def test_the_feed_names_the_draft_message() -> None:
+    """Only a draft of the drafts channel with a real id counts."""
+    (post,) = siteposts.parse_feed(_feed(_item(draft=DRAFT)))
+    assert post.draft_msg == DRAFT['msg_id']
+    for bad in (
+        {'chat': 'other', 'msg_id': 77},
+        {'chat': 'draft_tg', 'msg_id': 0},
+        {'chat': 'draft_tg', 'msg_id': True},
+        {'chat': 'draft_tg', 'msg_id': '77'},
+        'draft_tg',
+    ):
+        (post,) = siteposts.parse_feed(_feed(_item(draft=bad)))
+        assert post.draft_msg == 0
+
+
+def test_a_post_with_a_draft_goes_out_with_its_media(tmp_path: Path) -> None:
+    """The draft's own photo, the site's text; the cover is not used."""
+    rig = _Rig(tmp_path, _feed(_item(draft=DRAFT)))
+    asyncio.run(rig.poster().poll(NOW))
+    ((kind, chat, source, text),) = rig.account.sent
+    assert (kind, chat, source) == ('draft', TARGET, 'draft_tg/77')
+    assert text.body == TEXT
+    assert len(rig.handed) == 1
+
+
+def test_a_draft_that_cannot_be_sent_falls_back_to_the_cover(
+    tmp_path: Path,
+) -> None:
+    """The approved post is not lost over a deleted draft message."""
+    rig = _Rig(tmp_path, _feed(_item(draft=DRAFT)))
+    rig.account.draft_ok = False
+    asyncio.run(rig.poster().poll(NOW))
+    assert [row[0] for row in rig.account.sent] == ['draft', 'photo']
+    assert len(rig.handed) == 1
+
+
+def test_send_copy_sends_the_same_media_again() -> None:
+    """The media object of the draft is reused: nothing is downloaded."""
+    install_telethon_stub()
+    media = object()
+
+    class Client:
+        sent: Any = None
+
+        async def get_messages(self, chat: str, **kw: object) -> object:
+            assert (chat, kw) == ('draft_tg', {'ids': 77})
+            return SimpleNamespace(media=media)
+
+        async def send_file(
+            self, chat: int, file: object, **kw: object
+        ) -> object:
+            self.sent = (chat, file, kw['caption'])
+            return SimpleNamespace(id=SENT_ID)
+
+    client = Client()
+    account = userchat.Account(client, _gate())
+    text = userchat.Text('hello')
+    assert (
+        asyncio.run(account.send_copy(TARGET, ('draft_tg', 77), text))
+        == SENT_ID
+    )
+    assert client.sent == (TARGET, media, 'hello')
+
+
+def test_send_copy_of_a_message_without_media_sends_nothing() -> None:
+    """A draft that is text only, or gone, is 0 and the caller falls back."""
+    install_telethon_stub()
+
+    class Client:
+        async def get_messages(self, chat: str, **kw: object) -> object:
+            return SimpleNamespace(media=None)
+
+    account = userchat.Account(Client(), _gate())
+    got = asyncio.run(
+        account.send_copy(TARGET, ('draft_tg', 77), userchat.Text('x'))
+    )
+    assert got == 0

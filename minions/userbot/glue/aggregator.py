@@ -126,7 +126,7 @@ class SitePoster:
             await self.deps.on_posted(target, post_id)
 
     async def _deliver_post(
-        self, message: PremiumMessage, cover: str
+        self, message: PremiumMessage, post: SitePost
     ) -> list[tuple[int, int]]:
         """Send the post to every target; return (target, post_id) delivered.
 
@@ -137,7 +137,7 @@ class SitePoster:
         """
         posts: list[tuple[int, int]] = []
         for target in self.deps.targets():
-            post_id = await self._send_post(target, message, cover)
+            post_id = await self._send_post(target, message, post)
             if post_id:
                 posts.append((target, post_id))
             else:
@@ -155,7 +155,7 @@ class SitePoster:
                 'poster: %s %r: %s; not posting', post.key, post.title, exc
             )
             return None
-        return await self._deliver_post(message, post.cover)
+        return await self._deliver_post(message, post)
 
     async def _deliver_poll(self, poll: SitePoll) -> list[tuple[int, int]]:
         """Send the poll to every target; return (target, id) delivered."""
@@ -171,10 +171,25 @@ class SitePoster:
         return posts
 
     async def _send_post(
-        self, target: int, message: PremiumMessage, cover: str
+        self, target: int, message: PremiumMessage, post: SitePost
     ) -> int:
-        """Send one post as a photo (cover) or text; 0 if neither landed."""
+        """Send one post as its draft's media, cover or text; 0 if none landed.
+
+        The draft's photo is sent first when the post names one; a draft
+        that cannot be sent falls back to the cover, then to text, so an
+        approved post is never lost over its picture.
+        """
         text = userchat.Text(message.text, message.spans)
+        cover = post.cover
+        if post.draft_msg:
+            post_id = await self.deps.account.send_copy(
+                target, (siteposts.DRAFT_CHAT, post.draft_msg), text
+            )
+            if post_id:
+                return post_id
+            log.warning(
+                'draft %d send failed; trying the cover', post.draft_msg
+            )
         if cover:
             post_id = await self.deps.account.send_photo(target, cover, text)
             if post_id:

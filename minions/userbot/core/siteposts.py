@@ -39,6 +39,9 @@ from minion_core.richtext import Span
 from minions.userbot.engines.premium_emoji import PremiumMessage
 
 FEED_VERSION = 2
+# The closed channel of Tema's drafts; a feed post may name one of its
+# messages (``draft``) whose photo or file goes out with the post.
+DRAFT_CHAT = 'draft_tg'
 # Telegram's limits for a poll; the site checks the same before approval.
 QUESTION_MAX = 255
 OPTION_MAX = 100
@@ -73,7 +76,9 @@ class SitePoll:
 class SitePost:
     """One approved post: its key, the text to send, the cover, when.
 
-    A poll (feed ``kind`` ``poll``) carries ``poll`` and no text.
+    A poll (feed ``kind`` ``poll``) carries ``poll`` and no text. A post
+    made from a draft carries ``draft_msg``, the id of its message in
+    ``DRAFT_CHAT``; 0 = none.
     """
 
     key: str
@@ -83,6 +88,7 @@ class SitePost:
     cover: str  # '' = no cover, the post goes out as text
     approved_at: float  # epoch; 0 when the feed's date is unreadable
     poll: SitePoll | None = None
+    draft_msg: int = 0
 
 
 def parse_feed(raw: str) -> list[SitePost]:
@@ -128,7 +134,18 @@ def _post(item: dict[str, object]) -> SitePost | None:
         if isinstance(cover, str) and cover.startswith('https://')
         else '',
         approved_at=_epoch(item.get('approved_at')),
+        draft_msg=_draft_msg(item.get('draft')),
     )
+
+
+def _draft_msg(draft: object) -> int:
+    """Message id from the feed's ``draft``; 0 unless it names DRAFT_CHAT."""
+    if not isinstance(draft, dict) or draft.get('chat') != DRAFT_CHAT:
+        return 0
+    msg_id = draft.get('msg_id')
+    if not isinstance(msg_id, int) or isinstance(msg_id, bool):
+        return 0
+    return max(msg_id, 0)
 
 
 def _poll_post(key: str, item: dict[str, object]) -> SitePost | None:
