@@ -135,6 +135,10 @@ class Msg:
     mine_reacted: bool = False
     spans: tuple[Span, ...] = ()
     comments: int | None = None
+    # A photo or file is attached; ``grouped_id`` is the album's number
+    # (0 = the message is not part of one).
+    media: bool = False
+    grouped_id: int = 0
 
 
 @dataclass(frozen=True)
@@ -351,7 +355,7 @@ class Account:
         got = await self._call(READ, self.client.get_entity(chat))
         return _peer(got) if got is not None else None
 
-    async def history(self, chat: int, span: Slice) -> list[Msg]:
+    async def history(self, chat: int | str, span: Slice) -> list[Msg]:
         """Read a slice of a chat's history, newest first ([] on failure)."""
         kwargs: dict[str, object] = {'limit': span.limit}
         if span.under:
@@ -366,7 +370,7 @@ class Account:
         rows = got if isinstance(got, list) else [got]
         return [_msg(row) for row in rows if row is not None]
 
-    async def message(self, chat: int, msg_id: int) -> Msg | None:
+    async def message(self, chat: int | str, msg_id: int) -> Msg | None:
         """Read one message by id, or None when it is gone."""
         rows = await self.history(chat, Slice(ids=msg_id))
         return rows[0] if rows else None
@@ -441,6 +445,31 @@ class Account:
                 str(photo),
                 caption=text.body,
                 **_caption_kwargs(text),
+            ),
+        )
+        return _sent_id(sent)
+
+    async def send_copy(
+        self, chat: int, draft: tuple[str, int], text: Text
+    ) -> int:
+        """Send the media of ``draft`` (chat, message id) with a caption.
+
+        Telegram keeps the file: the same media object is sent again, so
+        nothing is downloaded or stored here. 0 when the message is gone,
+        has no media, or the send did not go out.
+        """
+        source, msg_id = draft
+        raw = await self._call(
+            READ, self.client.get_messages(source, ids=msg_id)
+        )
+        media = getattr(raw, 'media', None)
+        if media is None:
+            _LOG.warning('draft %s/%s has no media to send', source, msg_id)
+            return 0
+        sent = await self._call(
+            WRITE,
+            self.client.send_file(
+                chat, media, caption=text.body, **_caption_kwargs(text)
             ),
         )
         return _sent_id(sent)
@@ -922,6 +951,8 @@ def _msg(raw: object) -> Msg:
         mine_reacted=_mine(getattr(raw, 'reactions', None)),
         spans=_spans(raw),
         comments=_comments(getattr(raw, 'replies', None)),
+        media=getattr(raw, 'media', None) is not None,
+        grouped_id=int(getattr(raw, 'grouped_id', 0) or 0),
     )
 
 

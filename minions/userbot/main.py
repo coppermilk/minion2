@@ -81,6 +81,8 @@ from minions.userbot.glue.comments import CommentCounter
 from minions.userbot.glue.comments import CounterDeps
 from minions.userbot.glue.comod import Cabinet
 from minions.userbot.glue.comod import CabinetDeps
+from minions.userbot.glue.drafts import DraftDeps
+from minions.userbot.glue.drafts import DraftReader
 from minions.userbot.glue.grid import JOURNAL_FILE as GRID_JOURNAL
 from minions.userbot.glue.grid import GridDeps
 from minions.userbot.glue.grid import GridKeeper
@@ -152,6 +154,7 @@ class Userbot:
         self.tgedit_task: asyncio.Task[None] | None = None
         self.grid_task: asyncio.Task[None] | None = None
         self.comments_task: asyncio.Task[None] | None = None
+        self.drafts_task: asyncio.Task[None] | None = None
         self.startup_task: asyncio.Task[None] | None = None
         rt = codec.section(self.settings, 'runtime')
         # One door to Telegram, one gate in front of it: every service this
@@ -427,6 +430,11 @@ class Userbot:
                 channel=lambda: self.live_targets()[0],
                 outbox=pdir / OUTBOX_DIR,
             )
+        )
+        # Draft reader: Tema's half-ready posts from the closed @draft_tg,
+        # written to the outbox for the site. Read-only, like the counter.
+        self.drafts = DraftReader(
+            DraftDeps(account=self.account, outbox=pdir / OUTBOX_DIR)
         )
         # The cabinet ("shkaf"): command-only, so it rides the poster's dir.
         self.cabinet = Cabinet(
