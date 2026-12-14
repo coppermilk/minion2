@@ -106,6 +106,18 @@ one history read, no thread opened -- and rewrites
 site's inbox (kind `tg-comments`) when a count changes. A failed or empty
 read is a log line (`comments: ...`) and keeps the last file.
 
+**Drafts from the closed channel @draft_tg (daetotyoma.com task 627).**
+Tema's half-ready posts lie in `@draft_tg`. Every 10 minutes `DraftReader`
+(`glue/drafts.py` over `core/tgdrafts.py`) reads its last 30 messages and
+rewrites `outbox/tg-drafts.json`: `{v: 1, generated_at, messages: [{msg_id,
+at, text, media, grouped_id}]}`, newest first, no author and no file --
+Telegram keeps the photo. nas-update relays it (kind `tg-drafts`) when it
+changes. When the site's feed item carries `draft: {chat: "draft_tg",
+msg_id}`, the poster sends that message's media again with the site's text
+(`Account.send_copy`); a draft that cannot be sent falls back to the cover,
+then to text. The account must see `@draft_tg`: an unreadable channel is a
+log line (`drafts: ...`) and no file.
+
 **The site writes the post, the bot publishes it (`engines.aggregator`).**
 The post about a new video is composed on daetotyoma.com -- the announce
 phrase, the title, the short links of every network, the cover -- and

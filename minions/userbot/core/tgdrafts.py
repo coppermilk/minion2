@@ -1,0 +1,52 @@
+# Copyright (C) 2026 Artem Herych. All rights reserved.
+# Proprietary -- no use without the author's prior approval.
+"""Tema's half-ready posts from the closed channel @draft_tg, for the site.
+
+Tema drops drafts (text, often with a photo) into the channel; the site's
+team picks one up through ``post_own`` (daetotyoma.com task 627). Only the
+fields the site's inbox keeps (``tg-drafts``, workers/go/src/inbox.mjs)
+leave here: message id, time, text, whether a photo or file is attached and
+the album number. No author and no file -- Telegram keeps the media and the
+poster sends it again by message id.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from minions.userbot.core.models import iso
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from minion_core.adapters.userchat import Msg
+
+OUTBOX_FILE = 'tg-drafts.json'
+# The site's inbox body format (workers/go/src/inbox.mjs).
+BODY_VERSION = 1
+MESSAGES = 30
+TEXT_CHARS = 4096
+
+
+def entry(msg: Msg) -> dict[str, object] | None:
+    """One draft as the site stores it; None without text and media."""
+    if not msg.id or not (msg.text.strip() or msg.media):
+        return None
+    return {
+        'msg_id': msg.id,
+        'at': iso(msg.date.timestamp()) if msg.date else None,
+        'text': msg.text[:TEXT_CHARS],
+        'media': msg.media,
+        'grouped_id': msg.grouped_id or None,
+    }
+
+
+def body(messages: Sequence[Msg], now: float) -> dict[str, object]:
+    """Build the inbox body of ``tg-drafts``: the last drafts, newest first."""
+    rows = [e for m in messages if (e := entry(m))]
+    rows.sort(key=lambda e: int(str(e['msg_id'])), reverse=True)
+    return {
+        'v': BODY_VERSION,
+        'generated_at': iso(now),
+        'messages': rows[:MESSAGES],
+    }
