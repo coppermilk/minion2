@@ -315,6 +315,84 @@ def test_a_text_it_cannot_read_is_not_published(tmp_path: Path) -> None:
     assert (rig.account.sent, poster.posted) == ([], [])
 
 
+# ------------------------------------------------ the planned hour (task 642)
+
+PLANNED = '2027-01-15T09:00:00Z'  # one hour after NOW
+
+
+def test_a_planned_post_waits_for_its_hour(tmp_path: Path) -> None:
+    """Before publish_at: nothing sent, no mark; at the hour: one send."""
+    rig = _Rig(tmp_path, _feed(_item(publish_at=PLANNED)))
+    poster = rig.poster()
+    asyncio.run(poster.poll(NOW))
+    assert rig.account.sent == []
+    asyncio.run(poster.poll(NOW + HOUR))  # exactly the hour
+    asyncio.run(poster.poll(NOW + 2 * HOUR))  # the same feed again
+    assert len(rig.account.sent) == 1
+
+
+def test_a_post_without_publish_at_goes_out_at_once(tmp_path: Path) -> None:
+    """No field, or a null one: as before."""
+    rig = _Rig(tmp_path, _feed(_item(), _item('nul1111', publish_at=None)))
+    asyncio.run(rig.poster().poll(NOW))
+    assert [kind for kind, *_ in rig.account.sent] == ['photo', 'photo']
+
+
+@pytest.mark.parametrize(
+    'bad', ['soon', '2027-01-15', '2027-01-15T09:00:00', 42, '']
+)
+def test_an_unreadable_publish_at_is_held_not_a_crash(
+    tmp_path: Path, bad: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A date that is no date with a zone: not posted, logged, others go."""
+    rig = _Rig(tmp_path, _feed(_item('bad1111', publish_at=bad), _item()))
+    poster = rig.poster()
+    asyncio.run(poster.poll(NOW))
+    assert [p.key for p in siteposts.parse_feed(rig.body)] == [
+        'bad1111',
+        'n23x885',
+    ]
+    assert len(rig.account.sent) == 1  # only the post without the field
+    assert 'unreadable publish_at' in caplog.text
+
+
+def test_a_planned_post_is_not_too_old_by_its_approval(
+    tmp_path: Path,
+) -> None:
+    """Approved weeks ago, planned for now: it goes out."""
+    item = _item(approved_at='2027-01-01T00:00:00Z', publish_at=PLANNED)
+    rig = _Rig(tmp_path, _feed(item))
+    asyncio.run(rig.poster().poll(NOW + HOUR))
+    assert len(rig.account.sent) == 1
+
+
+def test_a_planned_post_missed_for_days_is_not_replayed(
+    tmp_path: Path,
+) -> None:
+    """The age limit counts from the planned hour."""
+    rig = _Rig(tmp_path, _feed(_item(publish_at=PLANNED)))
+    asyncio.run(rig.poster().poll(NOW + HOUR + 4 * 86400))
+    assert rig.account.sent == []
+
+
+def test_a_planned_poll_waits_too(tmp_path: Path) -> None:
+    """The hour holds a poll as it holds a post."""
+    poll = {
+        'id': 'poll111',
+        'kind': 'poll',
+        'question': 'Q?',
+        'options': ['a', 'b'],
+        'approved_at': APPROVED,
+        'publish_at': PLANNED,
+    }
+    rig = _Rig(tmp_path, _feed(poll))
+    poster = rig.poster()
+    asyncio.run(poster.poll(NOW))
+    assert rig.account.polls == []
+    asyncio.run(poster.poll(NOW + HOUR))
+    assert len(rig.account.polls) == 1
+
+
 def test_no_feed_address_means_the_poster_is_off(tmp_path: Path) -> None:
     """An empty ``feed_url`` reads nothing and sends nothing."""
     rig = _Rig(tmp_path, _feed(_item()))

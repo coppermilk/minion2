@@ -30,6 +30,7 @@ import html
 import json
 import re
 from dataclasses import dataclass
+from dataclasses import replace
 from datetime import datetime
 
 from minion_core.richtext import EMOJI
@@ -89,6 +90,11 @@ class SitePost:
     approved_at: float  # epoch; 0 when the feed's date is unreadable
     poll: SitePoll | None = None
     draft_msg: int = 0
+    # When the post may go out (epoch); None = as soon as it is approved.
+    publish_at: float | None = None
+    # The feed carried a publish_at that is not a date with a zone: the
+    # post is held back, since its hour is unknown.
+    publish_at_unreadable: bool = False
 
 
 def parse_feed(raw: str) -> list[SitePost]:
@@ -115,6 +121,17 @@ def _post(item: dict[str, object]) -> SitePost | None:
     key, text = item.get('id'), item.get('text')
     if not isinstance(key, str) or not _KEY_RE.fullmatch(key):
         return None
+    post = _body_post(key, text, item)
+    if post is None or item.get('publish_at') is None:
+        return post  # a null is the same as no field
+    when = _publish_epoch(item['publish_at'])
+    return replace(post, publish_at=when, publish_at_unreadable=when is None)
+
+
+def _body_post(
+    key: str, text: object, item: dict[str, object]
+) -> SitePost | None:
+    """Return the post or poll an item describes, without its schedule."""
     if item.get('kind') == 'poll':
         return _poll_post(key, item)
     if not isinstance(text, str) or not text:
@@ -184,6 +201,21 @@ def _epoch(value: object) -> float:
         return datetime.fromisoformat(value).timestamp()
     except ValueError:
         return 0.0
+
+
+def _publish_epoch(value: object) -> float | None:
+    """Return the feed's publish_at as an epoch; None when unreadable.
+
+    The site writes UTC (``...Z``). A date without a zone is refused, not
+    guessed at: a post published hours off its plan is worse than a held one.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        when = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return when.timestamp() if when.tzinfo is not None else None
 
 
 def message_of(markup: str) -> PremiumMessage:
