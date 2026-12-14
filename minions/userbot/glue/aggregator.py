@@ -83,8 +83,26 @@ class SitePoster:
             log.warning('poster: feed skipped this tick: %s', exc)
             return
         for post in posts:
-            if not self.deps.store.marked(_mark(post)):
-                await self._publish(post, now)
+            if self.deps.store.marked(_mark(post)) or self._held(post, now):
+                continue
+            await self._publish(post, now)
+
+    @staticmethod
+    def _held(post: SitePost, now: float) -> bool:
+        """Whether the post waits for its hour; it gets no mark meanwhile.
+
+        The site already withholds a scheduled post until its time; this
+        is the second lock. An unreadable date is logged every poll: the
+        post stays unpublished until the site sends a date that reads.
+        """
+        if post.publish_at_unreadable:
+            log.warning(
+                'poster: %s %r has an unreadable publish_at; not posting',
+                post.key,
+                post.title,
+            )
+            return True
+        return post.publish_at is not None and now < post.publish_at
 
     async def _publish(self, post: SitePost, now: float) -> None:
         """Send one approved post exactly as the site wrote it, once.
@@ -100,7 +118,9 @@ class SitePoster:
         store = self.deps.store
         store.mark(_mark(post))
         store.flush()  # on disk even when a Drive backup coalesces
-        if now - post.approved_at > self.deps.params.max_age_sec:
+        # A planned post is as old as its hour, not as its approval.
+        since = max(post.approved_at, post.publish_at or 0.0)
+        if now - since > self.deps.params.max_age_sec:
             log.warning(
                 'poster: %s %r was approved too long ago; not posting',
                 post.key,
