@@ -257,6 +257,9 @@ class Relinked:
     urls: dict[int, str] = field(default_factory=dict)
     emoji: tuple[tuple[int, int, str], ...] = ()
     clones: tuple[tuple[int, int, int, str], ...] = ()
+    links: tuple[tuple[int, int, str], ...] = ()
+    """Links the edit puts on words: ``(offset, length, address)``, UTF-16
+    units of ``text``; each becomes a text-url entity."""
 
 
 @dataclass(frozen=True)
@@ -1051,15 +1054,20 @@ def _reentities(post: Linked, edit: Relinked) -> list[object]:
         for index, entity in enumerate(post.raw)
     ]
     out += [_clone(post.raw[i], (o, n), url) for i, o, n, url in edit.clones]
-    if not edit.emoji:
+    if not edit.emoji and not edit.links:
         return sorted(out, key=lambda one: int(getattr(one, 'offset', 0)))
     from telethon.tl.types import MessageEntityCustomEmoji
+    from telethon.tl.types import MessageEntityTextUrl
 
     out += [
         MessageEntityCustomEmoji(
             offset=offset, length=length, document_id=int(ident)
         )
         for offset, length, ident in edit.emoji
+    ]
+    out += [
+        MessageEntityTextUrl(offset=offset, length=length, url=url)
+        for offset, length, url in edit.links
     ]
     return sorted(out, key=lambda one: int(getattr(one, 'offset', 0)))
 

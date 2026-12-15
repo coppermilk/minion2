@@ -531,7 +531,9 @@ class ChannelEditor:
         self._journal(run.package, 'post', userchat.dump(post))
         if plan.delete:
             return await self.deps.account.delete(chat, post.id)
-        edit = userchat.Relinked(plan.text, plan.spans, plan.urls, plan.emoji)
+        edit = userchat.Relinked(
+            plan.text, plan.spans, plan.urls, plan.emoji, links=plan.links
+        )
         return await self.deps.account.relink(chat, post, edit)
 
     async def _channel(

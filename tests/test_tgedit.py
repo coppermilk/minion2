@@ -580,6 +580,186 @@ def test_an_edit_keeps_every_premium_emoji_of_the_post() -> None:
     assert [e.document_id for e in raw.entities] == [11, 22, 33]  # type: ignore[attr-defined]
 
 
+# ------------------------------------------------ a link on words
+
+SITE = 'https://tiktok.daetotyoma.com/devochke-tsvety'
+
+
+def _link_on(old: str, new: str, url: str = SITE) -> tgedit.Item:
+    """Return an edit of post 7 that links its new words."""
+    return tgedit.Item(7, tgedit.EDIT, old, new, link_to=url)
+
+
+def test_link_to_reads_only_on_an_edit_with_new_words() -> None:
+    """The key is an https address, on an edit that writes words."""
+    ok = _parse([{'post': 7, 'action': 'edit', 'old': 'a', 'new': 'b'}])
+    assert ok.items[0].link_to == ''
+    one = _parse(
+        [
+            {
+                'post': 7,
+                'action': 'edit',
+                'old': 'a',
+                'new': 'a',
+                'link_to': SITE,
+            }
+        ]
+    ).items[0]
+    assert one.link_to == SITE
+    bad = [
+        {'post': 7, 'action': 'edit', 'old': 'a', 'new': 'b', 'link_to': 'x'},
+        {'post': 7, 'action': 'edit', 'old': 'a', 'new': 'b', 'link_to': 5},
+        {
+            'post': 7,
+            'action': 'edit',
+            'old': 'a',
+            'new': 'b',
+            'link_to': 'http://a.b',
+        },
+        {
+            'post': 7,
+            'action': 'edit',
+            'old': 'a',
+            'new': 'b',
+            'link_to': 'https://a.b/ <x>',
+        },
+        {'post': 7, 'action': 'edit', 'old': 'a', 'link_to': SITE},
+        {'post': 7, 'action': 'link', 'old': 'a', 'new': 'b', 'link_to': SITE},
+        {'post': 0, 'action': 'pin_new', 'new': 'b', 'link_to': SITE},
+    ]
+    for edit in bad:
+        with pytest.raises(tgedit.PackageError, match=r'link_to'):
+            _parse([edit])
+
+
+def test_an_edit_with_link_to_puts_a_link_over_its_new_words() -> None:
+    """The words stay text; one link span (UTF-16) is planned over them."""
+    post = _post(f'{FIRE} hi there, friend', (0, 2, 'emoji', ''))
+    plan = tgedit.plan_post(post, (_link_on('there', 'TikTok'),), GUARD_EMOJI)
+    assert plan.outcomes[0].status == tgedit.DRY_OK
+    assert plan.text == f'{FIRE} hi TikTok, friend'
+    assert plan.links == ((_units16(f'{FIRE} hi '), 6, SITE),)
+    assert plan.urls == {}
+
+
+def test_a_link_moves_with_later_edits_and_is_never_nested() -> None:
+    """A later edit before it shifts it; another link on it is refused."""
+    post = _post(f'{FIRE} hi there, friend', (0, 2, 'emoji', ''))
+    plan = tgedit.plan_post(
+        post,
+        (
+            _link_on('there', 'TikTok'),
+            _edit('hi', 'hello'),
+            _link_on('TikTok', 'TikTok', 'https://youtube.daetotyoma.com/x'),
+        ),
+        GUARD_EMOJI,
+    )
+    assert _status(plan) == [
+        (tgedit.DRY_OK, ''),
+        (tgedit.DRY_OK, ''),
+        (tgedit.SKIPPED, tgedit.FORMATTING),
+    ]
+    assert plan.links == ((_units16(f'{FIRE} hello '), 6, SITE),)
+
+
+def test_two_links_on_two_words_both_land() -> None:
+    """Links on separate words of one post are two entities."""
+    other = 'https://youtube.daetotyoma.com/x'
+    plan = tgedit.plan_post(
+        _post(f'{FIRE} see TikTok and YouTube', (0, 2, 'emoji', '')),
+        (_link_on('TikTok', 'TikTok'), _link_on('YouTube', 'YouTube', other)),
+        GUARD_EMOJI,
+    )
+    assert _status(plan) == [(tgedit.DRY_OK, '')] * 2
+    assert plan.text == f'{FIRE} see TikTok and YouTube'
+    assert [(o, n, u) for o, n, u in plan.links] == [
+        (_units16(f'{FIRE} see '), 6, SITE),
+        (_units16(f'{FIRE} see TikTok and '), 7, other),
+    ]
+
+
+@pytest.mark.parametrize(
+    ('post', 'item', 'reason'),
+    [
+        # words that sit inside or touch a link of the post
+        (
+            _post(
+                f'{FIRE} see here now',
+                (0, 2, 'emoji', ''),
+                (7, 4, 'text', 'https://a.b/'),
+            ),
+            _link_on('here', 'here'),
+            tgedit.FORMATTING,
+        ),
+        (
+            _post(
+                f'{FIRE} see here now',
+                (0, 2, 'emoji', ''),
+                (7, 4, 'text', 'https://a.b/'),
+            ),
+            _link_on('see here', 'see here'),
+            tgedit.FORMATTING,
+        ),
+        # a premium emoji inside the linked words
+        (
+            _post(f'{FIRE} see here', (0, 2, 'emoji', '')),
+            _link_on('here', f'here {_tag(CAT)}'),
+            tgedit.LINK_EMOJI,
+        ),
+        # a protected address
+        (
+            _post(f'{FIRE} see here', (0, 2, 'emoji', '')),
+            _link_on('here', 'here', f'https://{CHAT}/x'),
+            tgedit.PROTECTED,
+        ),
+        # an old that is not there once, as for any edit
+        (
+            _post(f'{FIRE} see here here', (0, 2, 'emoji', '')),
+            _link_on('here', 'here'),
+            tgedit.AMBIGUOUS,
+        ),
+        (
+            _post(f'{FIRE} see here', (0, 2, 'emoji', '')),
+            _link_on('there', 'there'),
+            tgedit.NOT_FOUND,
+        ),
+    ],
+)
+def test_a_link_that_cannot_be_put_is_skipped(
+    post: tgedit.Post, item: tgedit.Item, reason: str
+) -> None:
+    """Nothing is half done: the item is skipped with its reason."""
+    plan = tgedit.plan_post(post, (item,), GUARD_EMOJI)
+    assert _status(plan) == [(tgedit.SKIPPED, reason)]
+    assert not plan.changes
+    assert plan.links == ()
+
+
+def test_a_link_goes_out_as_a_text_url_entity_not_as_text() -> None:
+    """Through the adapter's copy (``_reentities``): an entity, plain words."""
+    install_telethon_stub()
+    text = f'{FIRE} hi there'
+    raw = _Message(7, text, [_Glyph(0, 2, 11)])
+    read = userchat._linked(raw)
+    plan = tgedit.plan_post(
+        worker.to_post(read), (_link_on('there', 'TikTok'),), GUARD_EMOJI
+    )
+    assert plan.outcomes[0].status == tgedit.DRY_OK
+    edit = userchat.Relinked(
+        plan.text, plan.spans, plan.urls, plan.emoji, links=plan.links
+    )
+    ents = userchat._reentities(read, edit)
+    assert plan.text == f'{FIRE} hi TikTok'
+    assert '<a' not in plan.text
+    links = [e for e in ents if getattr(e, 'url', None)]
+    assert len(links) == 1
+    assert (links[0].offset, links[0].length, links[0].url) == (  # type: ignore[attr-defined]
+        _units16(f'{FIRE} hi '),
+        6,
+        SITE,
+    )
+
+
 # ------------------------------------------- no text without premium emoji
 
 
