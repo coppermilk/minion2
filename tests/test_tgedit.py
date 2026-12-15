@@ -869,6 +869,11 @@ class _Account:
         self.writes.append(('pin', msg_id))
         return True
 
+    async def unpin(self, chat: int, msg_id: int) -> bool:
+        """Record an unpin."""
+        self.writes.append(('unpin', msg_id))
+        return True
+
 
 def _linked(ident: int, text: str) -> userchat.Linked:
     """Return an adapter post without entities."""
@@ -1669,3 +1674,144 @@ def test_the_report_fits_the_site_and_drops_the_oldest() -> None:
     ids = [p['id'] for p in _packages(body)]
     assert ids[0] == '39-big'
     assert cast('int', body['dropped']) == 39 - len(ids)
+
+
+# ---------------------------------- pin an old post, replace the about
+
+
+def _pin_item(post: int, state: str) -> tgedit.Item:
+    """Return a ``pin`` item."""
+    return tgedit.Item(post, tgedit.PIN, new=state)
+
+
+def test_a_pin_takes_on_or_off_and_a_post() -> None:
+    """Parsing: ``new`` is on or off, and the post is a real one (> 0)."""
+    ok = _parse([{'post': 5, 'action': 'pin', 'new': 'on'}])
+    assert ok.items == (_pin_item(5, 'on'),)
+    for bad, why in (
+        ({'post': 5, 'action': 'pin', 'new': 'yes'}, 'on'),
+        ({'post': 5, 'action': 'pin'}, 'non-empty'),
+        ({'post': 0, 'action': 'pin', 'new': 'on'}, 'needs post >0'),
+    ):
+        with pytest.raises(tgedit.PackageError, match=why):
+            _parse([bad])
+
+
+def test_an_about_needs_old_new_and_post_zero() -> None:
+    """Parsing: the whole description is replaced, so old and new are due."""
+    ok = _parse([{'post': 0, 'action': 'about', 'old': 'a', 'new': 'b'}])
+    assert ok.items[0].action == tgedit.ABOUT
+    for bad in (
+        {'post': 0, 'action': 'about', 'new': 'b'},
+        {'post': 0, 'action': 'about', 'old': 'a'},
+        {'post': 3, 'action': 'about', 'old': 'a', 'new': 'b'},
+    ):
+        with pytest.raises(tgedit.PackageError):
+            _parse([bad])
+
+
+def test_pins_stay_out_of_the_post_groups() -> None:
+    """A pin is written by its own step, not planned as an edit."""
+    items = (_pin_item(5, 'on'), _edit('a', 'b'))
+    assert list(tgedit.by_post(items)) == [7]
+
+
+def test_an_about_replacement_is_judged_against_the_current_text() -> None:
+    """Passes only when ``old`` is the description now and ``new`` fits."""
+
+    def about(old: str, new: str) -> tgedit.Item:
+        return tgedit.Item(0, tgedit.ABOUT, old=old, new=new)
+
+    plan = tgedit.plan_about_set
+    assert plan('now', about('now', 'next'), GUARD) == ''
+    assert plan('now', about('then', 'next'), GUARD) == tgedit.NOT_FOUND
+    assert plan('next', about('now', 'next'), GUARD) == tgedit.ALREADY
+    assert plan('now', about('now', 'x' * 256), GUARD) == tgedit.TOO_LONG
+    assert plan('now', about('now', 'x' * 255), GUARD) == ''
+    assert plan('now', about('now', f'{CHAT}'), GUARD) == tgedit.PROTECTED
+    tag = f'a {_tag(CAT)}'
+    assert plan('now', about('now', tag), GUARD_EMOJI) == tgedit.MARKUP
+
+
+def test_the_worker_replaces_the_about_and_keeps_the_old_one(
+    tmp_path: Path,
+) -> None:
+    """On: the description is written whole; the journal has the old text."""
+    world = _world(
+        [{'post': 0, 'action': 'about', 'old': 'about', 'new': 'fresh'}]
+    )
+    editor, _ = _editor(tmp_path, world, 'on')
+    asyncio.run(editor.tick(NOW))
+    assert world[0].description == 'fresh'
+    assert [row['about'] for row in _journal(tmp_path, 'about')] == ['about']
+    assert [row['status'] for row in _journal(tmp_path, 'outcome')] == [
+        tgedit.APPLIED
+    ]
+
+
+def test_the_worker_skips_an_about_that_moved_under_it(
+    tmp_path: Path,
+) -> None:
+    """Someone changed the description since: nothing is written."""
+    world = _world(
+        [{'post': 0, 'action': 'about', 'old': 'older', 'new': 'fresh'}]
+    )
+    editor, _ = _editor(tmp_path, world, 'on')
+    asyncio.run(editor.tick(NOW))
+    assert world[0].writes == []
+    assert [row['reason'] for row in _journal(tmp_path, 'outcome')] == [
+        tgedit.NOT_FOUND
+    ]
+
+
+def test_the_worker_pins_and_unpins_an_existing_post(tmp_path: Path) -> None:
+    """On: pin goes out for ``on``, unpin for ``off``; each is journalled."""
+    world = _world(
+        [
+            {'post': 1167, 'action': 'pin', 'new': 'on'},
+            {'post': 944, 'action': 'pin', 'new': 'off'},
+        ]
+    )
+    editor, _ = _editor(tmp_path, world, 'on')
+    asyncio.run(editor.tick(NOW))
+    assert world[0].writes == [('pin', 1167), ('unpin', 944)]
+    assert [(r['id'], r['was']) for r in _journal(tmp_path, 'pin')] == [
+        (1167, 'on'),
+        (944, 'off'),
+    ]
+
+
+def test_a_pin_of_a_missing_post_or_without_the_right_is_skipped(
+    tmp_path: Path,
+) -> None:
+    """No post, no write; no ``pin`` right, no write."""
+    world = _world([{'post': 5, 'action': 'pin', 'new': 'on'}])
+    editor, _ = _editor(tmp_path, world, 'on')
+    asyncio.run(editor.tick(NOW))
+    assert world[0].writes == []
+    assert [row['reason'] for row in _journal(tmp_path, 'outcome')] == [
+        tgedit.NO_POST
+    ]
+    other = _world([{'post': 1167, 'action': 'pin', 'new': 'on'}])
+    other[0].granted = frozenset({'edit'})
+    (tmp_path / 'b').mkdir()
+    editor, _ = _editor(tmp_path / 'b', other, 'on')
+    asyncio.run(editor.tick(NOW))
+    assert other[0].writes == []
+
+
+def test_a_dry_run_pin_and_about_write_nothing(tmp_path: Path) -> None:
+    """Dry: both would pass, neither is written."""
+    world = _world(
+        [
+            {'post': 1167, 'action': 'pin', 'new': 'on'},
+            {'post': 0, 'action': 'about', 'old': 'about', 'new': 'fresh'},
+        ]
+    )
+    editor, _ = _editor(tmp_path, world, 'dry')
+    asyncio.run(editor.tick(NOW))
+    assert world[0].writes == []
+    assert [row['status'] for row in _journal(tmp_path, 'outcome')] == [
+        tgedit.DRY_OK,
+        tgedit.DRY_OK,
+    ]

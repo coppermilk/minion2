@@ -91,6 +91,8 @@ NEEDS = {
     tgedit.DELETE: 'delete',
     tgedit.DESC: 'info',
     tgedit.PIN_NEW: 'pin',
+    tgedit.PIN: 'pin',
+    tgedit.ABOUT: 'info',
 }
 """The channel right (``userchat.Account.rights``) each action needs."""
 
@@ -494,6 +496,7 @@ class ChannelEditor:
             msg = f'tgedit: rights in the channel unreadable ({run.package})'
             raise ChannelUnreadableError(msg)
         await self._posts(run, package.items, rights)
+        await self._pins(run, package.items, rights)
         await self._channel(run, package.items, rights)
         self._report(run)
 
@@ -548,10 +551,66 @@ class ChannelEditor:
             )
             if needs - rights:
                 run.outcomes += _same((item,), tgedit.NO_RIGHTS)
-            elif item.action == tgedit.DESC:
-                run.outcomes.append(await self._about(run, item))
             else:
-                run.outcomes.append(await self._pin(run, item))
+                write = {
+                    tgedit.DESC: self._about,
+                    tgedit.ABOUT: self._about_set,
+                    tgedit.PIN_NEW: self._pin,
+                }[item.action]
+                run.outcomes.append(await write(run, item))
+
+    async def _pins(
+        self, run: _Run, items: tuple[tgedit.Item, ...], rights: frozenset[str]
+    ) -> None:
+        """Pin or unpin existing posts, in package order."""
+        for item in items:
+            if item.action != tgedit.PIN:
+                continue
+            run.outcomes.append(await self._pin_one(run, item, rights))
+
+    async def _pin_one(
+        self, run: _Run, item: tgedit.Item, rights: frozenset[str]
+    ) -> tgedit.Outcome:
+        """Dry-run one pin of an existing post and, live, write it."""
+        if NEEDS[item.action] not in rights:
+            return tgedit.Outcome(item, tgedit.SKIPPED, tgedit.NO_RIGHTS)
+        chat = self.deps.channel()
+        read = await self.deps.account.posts(chat, [item.post])
+        if read is None:
+            msg = f'tgedit: posts unreadable ({run.package})'
+            raise ChannelUnreadableError(msg)
+        if item.post not in read:
+            return tgedit.Outcome(item, tgedit.SKIPPED, tgedit.NO_POST)
+        if not run.live:
+            return tgedit.Outcome(item, tgedit.DRY_OK)
+        return await self._pin_post(run, item)
+
+    async def _pin_post(self, run: _Run, item: tgedit.Item) -> tgedit.Outcome:
+        """Pin or unpin one post; the journal keeps the way back."""
+        chat = self.deps.channel()
+        await self._pace(run)
+        self._journal(run.package, 'pin', {'id': item.post, 'was': item.new})
+        if item.new == tgedit.PIN_ON:
+            landed = await self.deps.account.pin(chat, item.post)
+        else:
+            landed = await self.deps.account.unpin(chat, item.post)
+        return _one(item, landed=landed)
+
+    async def _about_set(self, run: _Run, item: tgedit.Item) -> tgedit.Outcome:
+        """Replace the description whole; ``old`` is the way back."""
+        chat = self.deps.channel()
+        about = await self.deps.account.about(chat)
+        if about is None:
+            return tgedit.Outcome(item, tgedit.ERROR, tgedit.FAILED)
+        why = tgedit.plan_about_set(about, item, self.guard)
+        if why:
+            return tgedit.Outcome(item, tgedit.SKIPPED, why)
+        if not run.live:
+            return tgedit.Outcome(item, tgedit.DRY_OK)
+        await self._pace(run)
+        self._journal(run.package, 'about', {'about': about})
+        landed = await self.deps.account.set_about(chat, item.new)
+        return _one(item, landed=landed)
 
     async def _about(self, run: _Run, item: tgedit.Item) -> tgedit.Outcome:
         """Append to the channel's description."""

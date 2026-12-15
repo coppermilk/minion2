@@ -215,7 +215,10 @@ persona's waking hours:
   {"post": 1142, "action": "delete"},
   {"post": 1006, "action": "delete", "only_if_empty": true},
   {"post": 0, "action": "desc", "new": "\nappended to the description"},
-  {"post": 0, "action": "pin_new", "new": "a new post, pinned silently"}]}]}
+  {"post": 0, "action": "pin_new", "new": "a new post, pinned silently"},
+  {"post": 1170, "action": "pin", "new": "on"},
+  {"post": 0, "action": "about", "old": "the current description",
+   "new": "the whole new description"}]}]}
 ```
 
 A feed that cannot be read, does not parse, has another `version`, carries
@@ -225,7 +228,16 @@ The feed's `rules` can only tighten ours: the engine takes the stricter of
 `rules` and `engines.tgedit` and never goes past 15 deletions a package or
 under 10 s between writes. A package that left the feed is not applied.
 
-`post` 0 is the channel itself (`desc`, `pin_new`). `edit` replaces a
+`post` 0 is the channel itself (`desc`, `pin_new`, `about`). `pin` takes an
+existing post (> 0): `new` is `on` (pin, no notification) or `off` (unpin);
+a post that is not there is `no_post`, the journal row `pin` keeps the post
+and the state written, and the way back is the opposite state. `about`
+replaces the WHOLE description: `old` must be the current one character for
+character (else `not_found`), `new` up to 255 characters of plain text
+(`already`, `too_long`, `markup`, `protected` as for the other items);
+the premium-emoji rule does not apply -- Telegram takes no custom emoji
+there -- and the journal row `about` keeps the old text, so the way back is
+an `about` with `old` and `new` swapped. `edit` replaces a
 fragment of the text (empty `new` removes it), `link` points every link
 whose address is `old` at `new` (a visible address changes its text too;
 the report says `replaced N` when it moved more than one).

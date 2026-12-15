@@ -588,6 +588,16 @@ class Account:
         )
         return got is not None
 
+    async def unpin(self, chat: int, msg_id: int) -> bool:
+        """Unpin one post; False when Telegram refused or was unreachable."""
+        # Telethon's unpin returns None on success, so a wrapper says "done".
+
+        async def work() -> bool:
+            await self.client.unpin_message(chat, msg_id)
+            return True
+
+        return await self._call(WRITE, work()) is True
+
     async def about(self, chat: int) -> str | None:
         """Return a channel's description; None when it cannot be read."""
         from telethon.tl.functions.channels import GetFullChannelRequest
