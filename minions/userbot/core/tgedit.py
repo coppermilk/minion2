@@ -59,7 +59,7 @@ network or Telegram, so every rule is under a test:
   for character. The append ``desc`` stays skipped for good;
 * **dropping a premium emoji** -- ``drop_emoji`` takes ``old``, the id of
   one premium emoji, and removes EVERY occurrence of it from the post
-  with its glyph and the one space before it; the text around it and
+  with its glyph and one space (before it, else after); the text around it and
   every other entity stay (shifted). Only ids in ``DROPPABLE`` may go
   (widening the list is a decision, not a package); any other id is
   ``protected``. An id the post does not carry is ``not_found``; a post
@@ -144,6 +144,8 @@ _PACKAGE_KEYS = frozenset({'id', 'author', 'why', 'edits'})
 _ID = re.compile(r'[0-9]+-[a-z0-9]+(?:-[a-z0-9]+)*')
 """A package id: the number of the note it came from, a dash, a word."""
 _UTF16 = 'utf-16-le'
+_SPACE = b' \x00'
+"""A plain space as UTF-16 little-endian bytes."""
 _TAG = re.compile(
     r'<tg-emoji emoji-id="([0-9]{1,20})">([^<>]{1,16})</tg-emoji>'
 )
@@ -783,12 +785,19 @@ class _Draft:
     def _glyph_cut(self, index: int) -> tuple[int, int] | str:
         """Return what one emoji's removal cuts, or why it cannot be cut.
 
-        The cut is the glyph plus one space before it, when there is one.
+        The cut is the glyph plus one space: the one before it, else (the
+        emoji opens a line) the one after it.
         """
         offset, length = self.spans[index]
         units = self.text.encode(_UTF16)
-        space = offset > 0 and units[(offset - 1) * 2 : offset * 2] == b' \x00'
-        where = (offset - 1, length + 1) if space else (offset, length)
+        before = offset > 0 and units[(offset - 1) * 2 : offset * 2] == _SPACE
+        after = (
+            units[(offset + length) * 2 : (offset + length + 1) * 2] == _SPACE
+        )
+        if before:
+            where = (offset - 1, length + 1)
+        else:
+            where = (offset, length + 1 if after else length)
         return self._clash(where, index) or where
 
     def _clash(self, where: tuple[int, int], own: int) -> str:

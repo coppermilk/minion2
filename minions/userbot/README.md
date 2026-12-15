@@ -255,7 +255,7 @@ post already carries stay where they are, with the same ids.
 
 **Dropping a premium emoji.** `{"post": 1190, "action": "drop_emoji",
 "old": "<emoji id>"}` removes every occurrence of that emoji from the post
-with its glyph and the one space before it; text and every other entity
+with its glyph and one space (the one before it, else the one after); text and every other entity
 stay, shifted by UTF-16. Only ids in `DROPPABLE` (`core/tgedit.py`; today
 no. 51, `5413595874750148652`) may go, any other id is `protected`, so the
 watch buttons and the rest stay locked; widening the list is a reviewed

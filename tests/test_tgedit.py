@@ -1896,6 +1896,15 @@ def test_drop_emoji_removes_every_occurrence() -> None:
     assert _entities(plan) == [(_units16('a b c '), 1)]
 
 
+def test_drop_emoji_opening_a_line_takes_the_space_after_it() -> None:
+    """No space before (a line start): the one after goes, no stray blank."""
+    text = f'first\n{FIRE} more words {HEART}'
+    post = _emoji_post(text, (FIRE, BUBBLES), (HEART, CAT))
+    plan = tgedit.plan_post(post, (_drop(),), GUARD)
+    assert plan.text == f'first\nmore words {HEART}'
+    assert _entities(plan) == [(_units16('first\nmore words '), 1)]
+
+
 def test_drop_emoji_at_the_start_has_no_space_to_take() -> None:
     """An emoji opening the text takes only its glyph."""
     post = _emoji_post(f'{FIRE}text {HEART}', (FIRE, BUBBLES), (HEART, CAT))
