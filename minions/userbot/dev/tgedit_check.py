@@ -160,11 +160,14 @@ def check(
 def _unseen(outcome: tgedit.Outcome) -> tgedit.Outcome:
     """Turn a premium-emoji skip of an edit into ``unchecked``.
 
-    The snapshot shows no premium emoji, so every post reads bare here.
+    The snapshot shows no premium emoji, so every post reads bare here --
+    and a ``drop_emoji`` finds no id to drop.
     """
-    if outcome.reason != tgedit.NO_PREMIUM_EMOJI:
-        return outcome
-    return tgedit.Outcome(outcome.item, UNCHECKED)
+    unseen = outcome.reason == tgedit.NO_PREMIUM_EMOJI or (
+        outcome.item.action == tgedit.DROP_EMOJI
+        and outcome.reason == tgedit.NOT_FOUND
+    )
+    return tgedit.Outcome(outcome.item, UNCHECKED) if unseen else outcome
 
 
 def read_feed(where: str) -> str:

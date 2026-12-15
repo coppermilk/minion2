@@ -1815,3 +1815,202 @@ def test_a_dry_run_pin_and_about_write_nothing(tmp_path: Path) -> None:
         tgedit.DRY_OK,
         tgedit.DRY_OK,
     ]
+
+
+# ------------------------------------------------ dropping a premium emoji
+
+BUBBLES = '5413595874750148652'
+"""Premium emoji no. 51, the one id ``drop_emoji`` may remove."""
+HEART = chr(0x2764)
+"""A BMP glyph: one UTF-16 unit."""
+
+
+def _drop(ident: str = BUBBLES) -> tgedit.Item:
+    """Return a ``drop_emoji`` of post 7."""
+    return tgedit.Item(7, tgedit.DROP_EMOJI, ident)
+
+
+def _emoji_post(text: str, *marks: tuple[str, str]) -> tgedit.Post:
+    """Return post 7; each mark is (glyph, id) of an emoji found in text.
+
+    Glyphs are searched left to right, so repeated glyphs pair in order.
+    """
+    spans: list[tuple[int, int]] = []
+    refs: list[str] = []
+    cursor = 0
+    for glyph, ident in marks:
+        at = text.index(glyph, cursor)
+        spans.append((_units16(text[:at]), _units16(glyph)))
+        refs.append(ident)
+        cursor = at + len(glyph)
+    return tgedit.Post(
+        7,
+        text,
+        tuple(spans),
+        (tgedit.EMOJI,) * len(spans),
+        (),
+        refs=tuple(refs),
+    )
+
+
+def _entities(plan: tgedit.PostPlan) -> list[tuple[int, int]]:
+    """Return the spans written: the planned ones minus the dropped."""
+    return [span for i, span in enumerate(plan.spans) if i not in plan.drop]
+
+
+def test_drop_emoji_parses_with_an_id_and_nothing_else() -> None:
+    """The item needs the id in ``old``, a post, and no ``new``."""
+    item = _parse([{'post': 7, 'action': 'drop_emoji', 'old': BUBBLES}]).items[
+        0
+    ]
+    assert item == _drop()
+    for bad in (
+        {'post': 0, 'action': 'drop_emoji', 'old': BUBBLES},
+        {'post': 7, 'action': 'drop_emoji'},
+        {'post': 7, 'action': 'drop_emoji', 'old': 'bubbles'},
+        {'post': 7, 'action': 'drop_emoji', 'old': BUBBLES, 'new': 'x'},
+    ):
+        with pytest.raises(tgedit.PackageError):
+            _parse([bad])
+
+
+def test_drop_emoji_removes_the_glyph_and_the_space_before_it_once() -> None:
+    """One occurrence: glyph and one space go, the rest shifts."""
+    text = f'Which video? {FIRE}{HEART} ok'
+    post = _emoji_post(text, (FIRE, BUBBLES), (HEART, CAT))
+    plan = tgedit.plan_post(post, (_drop(),), GUARD)
+    assert _status(plan) == [(tgedit.DRY_OK, '')]
+    assert plan.text == f'Which video?{HEART} ok'
+    assert plan.drop == frozenset({0})
+    assert _entities(plan) == [(_units16('Which video?'), 1)]
+
+
+def test_drop_emoji_removes_every_occurrence() -> None:
+    """Twice in a post: both go, offsets of what is left stay right."""
+    text = f'a {FIRE} b {FIRE} c {HEART}'
+    post = _emoji_post(text, (FIRE, BUBBLES), (FIRE, BUBBLES), (HEART, CAT))
+    plan = tgedit.plan_post(post, (_drop(),), GUARD)
+    assert _status(plan) == [(tgedit.DRY_OK, '')]
+    assert plan.text == f'a b c {HEART}'
+    assert plan.drop == frozenset({0, 1})
+    assert _entities(plan) == [(_units16('a b c '), 1)]
+
+
+def test_drop_emoji_at_the_start_has_no_space_to_take() -> None:
+    """An emoji opening the text takes only its glyph."""
+    post = _emoji_post(f'{FIRE}text {HEART}', (FIRE, BUBBLES), (HEART, CAT))
+    plan = tgedit.plan_post(post, (_drop(),), GUARD)
+    assert plan.text == f'text {HEART}'
+    assert _entities(plan) == [(5, 1)]
+
+
+def test_drop_emoji_of_an_id_the_post_lacks_is_not_found() -> None:
+    """No such id in the post: skipped, nothing changes."""
+    post = _emoji_post(f'x {HEART}', (HEART, CAT))
+    plan = tgedit.plan_post(post, (_drop(),), GUARD)
+    assert _status(plan) == [(tgedit.SKIPPED, tgedit.NOT_FOUND)]
+    assert not plan.changes
+    assert plan.text == f'x {HEART}'
+
+
+def test_drop_emoji_never_removes_a_protected_id() -> None:
+    """Only the listed id may go: the others stay locked."""
+    post = _emoji_post(f'x {HEART} {FIRE}', (HEART, CAT), (FIRE, BUBBLES))
+    plan = tgedit.plan_post(post, (_drop(CAT),), GUARD)
+    assert _status(plan) == [(tgedit.SKIPPED, tgedit.PROTECTED)]
+    assert plan.text == f'x {HEART} {FIRE}'
+
+
+def test_drop_emoji_of_the_last_premium_emoji_is_skipped() -> None:
+    """A post left without any premium emoji breaks the channel's rule."""
+    post = _emoji_post(f'Which video? {FIRE}', (FIRE, BUBBLES))
+    plan = tgedit.plan_post(post, (_drop(),), GUARD)
+    assert _status(plan) == [(tgedit.SKIPPED, tgedit.NO_PREMIUM_EMOJI)]
+    assert plan.text == f'Which video? {FIRE}'
+    assert not plan.drop
+
+
+def test_drop_emoji_inside_bold_keeps_the_bold_and_shrinks_it() -> None:
+    """Bold around the cut stays; its length drops by the cut."""
+    text = f'big {FIRE} words {HEART}'
+    post = tgedit.Post(
+        7,
+        text,
+        (
+            (0, _units16(f'big {FIRE} words')),
+            (_units16('big '), 2),
+            (_units16(text) - 1, 1),
+        ),
+        ('other', tgedit.EMOJI, tgedit.EMOJI),
+        (),
+        refs=('', BUBBLES, CAT),
+    )
+    plan = tgedit.plan_post(post, (_drop(),), GUARD)
+    assert _status(plan) == [(tgedit.DRY_OK, '')]
+    assert plan.text == f'big words {HEART}'
+    assert _entities(plan) == [
+        (0, _units16('big words')),
+        (_units16('big words '), 1),
+    ]
+
+
+def test_drop_emoji_across_a_link_edge_is_skipped() -> None:
+    """A link the cut would clip (it ends on the space) is formatting."""
+    text = f'go {FIRE}here {HEART}'
+    post = tgedit.Post(
+        7,
+        text,
+        ((3, 2), (0, 3), (_units16(text) - 1, 1)),
+        (tgedit.EMOJI, relink.HIDDEN, tgedit.EMOJI),
+        ((1, 'https://a'),),
+        refs=(BUBBLES, '', CAT),
+    )
+    plan = tgedit.plan_post(post, (_drop(),), GUARD)
+    assert _status(plan) == [(tgedit.SKIPPED, tgedit.FORMATTING)]
+    assert plan.text == text
+
+
+def test_a_drop_and_an_edit_of_one_post_both_land() -> None:
+    """Items apply in order; the edit sees the text the drop left."""
+    post = _emoji_post(
+        f'old {FIRE} text {HEART}', (FIRE, BUBBLES), (HEART, CAT)
+    )
+    plan = tgedit.plan_post(post, (_drop(), _edit('old', 'new')), GUARD)
+    assert _status(plan) == [(tgedit.DRY_OK, ''), (tgedit.DRY_OK, '')]
+    assert plan.text == f'new text {HEART}'
+    assert _entities(plan) == [(_units16('new text '), 1)]
+
+
+def test_a_dropped_emoji_is_left_out_of_the_written_entities() -> None:
+    """Through the adapter's read and copy: the id is gone, the rest keep."""
+    install_telethon_stub()
+    text = f'Which video? {FIRE} {FIRE} {WATCH}'
+    at = [_units16(text[:i]) for i, c in enumerate(text) if c == FIRE]
+    raw = _Message(
+        7, text, [_Glyph(at[0], 2, int(BUBBLES)), _Glyph(at[1], 2, 33)]
+    )
+    read = userchat._linked(raw)
+    plan = tgedit.plan_post(worker.to_post(read), (_drop(),), GUARD_EMOJI)
+    assert _status(plan) == [(tgedit.DRY_OK, '')]
+    edit = userchat.Relinked(
+        plan.text, plan.spans, plan.urls, plan.emoji, drop=plan.drop
+    )
+    ents = userchat._reentities(read, edit)
+    units = plan.text.encode('utf-16-le')
+    assert plan.text == f'Which video? {FIRE} {WATCH}'
+    assert [int(cast('_Glyph', e).document_id) for e in ents] == [33]
+    one = cast('_Glyph', ents[0])
+    assert (
+        units[one.offset * 2 : (one.offset + one.length) * 2].decode(
+            'utf-16-le'
+        )
+        == FIRE
+    )
+
+
+def test_the_dry_check_reads_a_drop_as_unchecked() -> None:
+    """The snapshot shows no emoji, so the check cannot tell: unchecked."""
+    gone = tgedit.Outcome(_drop(), tgedit.SKIPPED, tgedit.NOT_FOUND)
+    assert tgedit_check._unseen(gone).status == tgedit_check.UNCHECKED
+    kept = tgedit.Outcome(_edit('x'), tgedit.SKIPPED, tgedit.NOT_FOUND)
+    assert tgedit_check._unseen(kept) is kept
