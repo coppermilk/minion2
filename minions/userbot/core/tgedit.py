@@ -13,6 +13,7 @@ site repository's ``data/tgedit/``)::
         {"post": 1167, "action": "edit", "old": "exact text", "new": "..."},
         {"post": 1164, "action": "link", "old": "https://a", "new": "https://b"},
         {"post": 1142, "action": "delete"},
+        {"post": 1190, "action": "drop_emoji", "old": "5413595874750148652"},
         {"post": 0, "action": "desc", "new": "appended to the about"},
         {"post": 0, "action": "pin_new", "new": "a new post, pinned"},
         {"post": 1170, "action": "pin", "new": "on"},
@@ -56,6 +57,14 @@ network or Telegram, so every rule is under a test:
   so the rule does not apply to it: ``about`` replaces the whole
   description with plain text, ``old`` being the current one character
   for character. The append ``desc`` stays skipped for good;
+* **dropping a premium emoji** -- ``drop_emoji`` takes ``old``, the id of
+  one premium emoji, and removes EVERY occurrence of it from the post
+  with its glyph and one space (before it, else after); the text around it and
+  every other entity stay (shifted). Only ids in ``DROPPABLE`` may go
+  (widening the list is a decision, not a package); any other id is
+  ``protected``. An id the post does not carry is ``not_found``; a post
+  that would be left without any other premium emoji is
+  ``no_premium_emoji``;
 * **pin / unpin** -- ``pin`` on an existing post: ``new`` is ``on`` (pin
   without notifying) or ``off`` (unpin). The post must exist.
 
@@ -82,7 +91,8 @@ DESC = 'desc'
 PIN_NEW = 'pin_new'
 PIN = 'pin'
 ABOUT = 'about'
-ACTIONS = (EDIT, DELETE, LINK, DESC, PIN_NEW, PIN, ABOUT)
+DROP_EMOJI = 'drop_emoji'
+ACTIONS = (EDIT, DELETE, LINK, DESC, PIN_NEW, PIN, ABOUT, DROP_EMOJI)
 CHANNEL_ACTIONS = (DESC, PIN_NEW, ABOUT)
 """Actions on the channel itself; they carry ``post`` 0."""
 PIN_ON, PIN_OFF = 'on', 'off'
@@ -126,17 +136,23 @@ NEW_LINK = 'new_link'
 LINK_LIMIT = 2000
 """Longest address an edit may link to, in characters."""
 
+DROPPABLE = frozenset({'5413595874750148652'})
+"""Premium-emoji ids ``drop_emoji`` may remove: no. 51, red speech bubbles."""
+
 _KEYS = frozenset({'post', 'action', 'old', 'new', 'only_if_empty', 'link_to'})
 _PACKAGE_KEYS = frozenset({'id', 'author', 'why', 'edits'})
 _ID = re.compile(r'[0-9]+-[a-z0-9]+(?:-[a-z0-9]+)*')
 """A package id: the number of the note it came from, a dash, a word."""
 _UTF16 = 'utf-16-le'
+_SPACE = b' \x00'
+"""A plain space as UTF-16 little-endian bytes."""
 _TAG = re.compile(
     r'<tg-emoji emoji-id="([0-9]{1,20})">([^<>]{1,16})</tg-emoji>'
 )
 """One premium emoji in new text: its id and the glyph it covers."""
 _ADDRESS = re.compile(r'https://[^\s<>"\'\x00-\x1f\x7f]+')
 """An address a link may point to: https, no space, quote or angle."""
+_EMOJI_ID = re.compile(r'[0-9]{1,20}')
 _TAG_PIECE = re.compile(r'</?tg-emoji|emoji-id=')
 """What is left of a tag that ``_TAG`` did not read: broken markup."""
 
@@ -200,6 +216,8 @@ class Post:
     kinds: tuple[str, ...]
     links: tuple[tuple[int, str], ...]
     media: bool = False
+    refs: tuple[str, ...] = ()
+    """Parallel to ``spans``: a premium emoji's id, else ''."""
 
 
 @dataclass(frozen=True)
@@ -221,6 +239,8 @@ class PostPlan:
     delete: bool = False
     links: tuple[tuple[int, int, str], ...] = ()
     """Links the edits put on words: ``(offset, length, address)``, UTF-16."""
+    drop: frozenset[int] = frozenset()
+    """Indexes of the post's own entities to leave out of the written post."""
 
     @property
     def changes(self) -> bool:
@@ -356,14 +376,23 @@ def _require(n: int, item: Item) -> None:
         raise _fail(
             n, f'{item.action} needs post {"0" if on_channel else ">0"}'
         )
-    needs_old = item.action in {EDIT, LINK, ABOUT}
+    needs_old = item.action in {EDIT, LINK, ABOUT, DROP_EMOJI}
     needs_new = item.action in {LINK, DESC, PIN_NEW, PIN, ABOUT}
     if (needs_old and not item.old) or (needs_new and not item.new):
         raise _fail(n, f'{item.action} needs a non-empty old/new')
     if item.action == PIN and item.new not in PIN_STATES:
         raise _fail(n, f'pin needs new to be one of {PIN_STATES}')
+    _require_drop(n, item)
     if item.link_to and (item.action != EDIT or not item.new):
         raise _fail(n, 'link_to goes with an edit that has a new text')
+
+
+def _require_drop(n: int, item: Item) -> None:
+    """Check a ``drop_emoji``: ``old`` is an emoji id and ``new`` is empty."""
+    if item.action == DROP_EMOJI and (
+        item.new or not _EMOJI_ID.fullmatch(item.old)
+    ):
+        raise _fail(n, 'drop_emoji needs old = an emoji id and no new')
 
 
 def check_limits(items: tuple[Item, ...], max_deletes: int) -> None:
@@ -553,6 +582,8 @@ class _Draft:
     """Entity index -> id of a premium emoji an edit added."""
     linked: dict[int, str] = field(default_factory=dict)
     """Entity index -> address of a link an edit put on its words."""
+    dropped: set[int] = field(default_factory=set)
+    """Indexes of the post's own emoji a ``drop_emoji`` removed."""
 
     def __post_init__(self) -> None:
         """Start from the post as read."""
@@ -706,6 +737,88 @@ class _Draft:
                 return FORMATTING
         return ''
 
+    def drop_emoji(self, item: Item) -> str:
+        """Dry-run and apply one ``drop_emoji``; '' or why it is skipped.
+
+        All occurrences go or none: a single one that cannot be cut cleanly
+        skips the item, so a post is never left half done.
+        """
+        hits = self._drop_targets(item)
+        if isinstance(hits, str):
+            return hits
+        cuts: list[tuple[int, int]] = []
+        for index in hits:
+            cut = self._glyph_cut(index)
+            if isinstance(cut, str):
+                return cut
+            cuts.append(cut)
+        # right to left, so an earlier cut's offsets are still valid
+        for index, where in sorted(
+            zip(hits, cuts, strict=True),
+            key=lambda pair: pair[1],
+            reverse=True,
+        ):
+            self.splice(where, '')
+            self.dropped.add(index)
+        return ''
+
+    def _drop_targets(self, item: Item) -> list[int] | str:
+        """Return the entities a ``drop_emoji`` removes, or why not."""
+        if item.old not in DROPPABLE:
+            return PROTECTED
+        hits = [
+            i
+            for i, ref in enumerate(self.post.refs)
+            if ref == item.old
+            and self.kinds[i] == EMOJI
+            and i not in self.dropped
+        ]
+        if not hits:
+            return NOT_FOUND
+        kept = (
+            i
+            for i, kind in enumerate(self.kinds)
+            if kind == EMOJI and i not in self.dropped and i not in hits
+        )
+        return hits if next(kept, None) is not None else NO_PREMIUM_EMOJI
+
+    def _glyph_cut(self, index: int) -> tuple[int, int] | str:
+        """Return what one emoji's removal cuts, or why it cannot be cut.
+
+        The cut is the glyph plus one space: the one before it, else (the
+        emoji opens a line) the one after it.
+        """
+        offset, length = self.spans[index]
+        units = self.text.encode(_UTF16)
+        before = offset > 0 and units[(offset - 1) * 2 : offset * 2] == _SPACE
+        after = (
+            units[(offset + length) * 2 : (offset + length + 1) * 2] == _SPACE
+        )
+        if before:
+            where = (offset - 1, length + 1)
+        else:
+            where = (offset, length + 1 if after else length)
+        return self._clash(where, index) or where
+
+    def _clash(self, where: tuple[int, int], own: int) -> str:
+        """Return why another entity forbids cutting ``where``, or ''.
+
+        An entity may hold the cut whole (bold around it) or stay clear of
+        it; one the cut crosses or swallows, or a locked one, refuses it.
+        """
+        near = [
+            i
+            for i, span in enumerate(self.spans)
+            if i != own and i not in self.dropped and _overlaps(span, where)
+        ]
+        if any(self.locked(i) for i in near):
+            return PROTECTED
+        crossing = (
+            not _inside(self.spans[i], where) or self.spans[i] == where
+            for i in near
+        )
+        return FORMATTING if any(crossing) else ''
+
     def link(self, item: Item) -> tuple[str, int]:
         """Dry-run and apply one address change: ('', links moved) or why.
 
@@ -751,9 +864,7 @@ def plan_post(
     draft = _Draft(post, guard)
     outcomes: list[Outcome] = []
     for item in items:
-        why, count = (
-            (draft.edit(item), 1) if item.action == EDIT else draft.link(item)
-        )
+        why, count = _run(draft, item)
         outcomes.append(
             Outcome(item, SKIPPED, why)
             if why
@@ -767,7 +878,17 @@ def plan_post(
         draft.urls,
         draft.emoji(),
         links=draft.links(),
+        drop=frozenset(draft.dropped),
     )
+
+
+def _run(draft: _Draft, item: Item) -> tuple[str, int]:
+    """Dry-run one item of a post: (why it is skipped or '', places moved)."""
+    if item.action == EDIT:
+        return draft.edit(item), 1
+    if item.action == DROP_EMOJI:
+        return draft.drop_emoji(item), 1
+    return draft.link(item)
 
 
 def _plan_delete(post: Post, item: Item, guard: Guard) -> PostPlan:

@@ -88,6 +88,7 @@ RECENT = 20
 NEEDS = {
     tgedit.EDIT: 'edit',
     tgedit.LINK: 'edit',
+    tgedit.DROP_EMOJI: 'edit',
     tgedit.DELETE: 'delete',
     tgedit.DESC: 'info',
     tgedit.PIN_NEW: 'pin',
@@ -243,6 +244,7 @@ def to_post(linked: userchat.Linked) -> tgedit.Post:
         kinds=linked.kinds or ('other',) * len(linked.spans),
         links=tuple((one.index, one.url) for one in linked.links),
         media=linked.media,
+        refs=linked.refs or ('',) * len(linked.spans),
     )
 
 
@@ -535,7 +537,12 @@ class ChannelEditor:
         if plan.delete:
             return await self.deps.account.delete(chat, post.id)
         edit = userchat.Relinked(
-            plan.text, plan.spans, plan.urls, plan.emoji, links=plan.links
+            plan.text,
+            plan.spans,
+            plan.urls,
+            plan.emoji,
+            links=plan.links,
+            drop=plan.drop,
         )
         return await self.deps.account.relink(chat, post, edit)
 

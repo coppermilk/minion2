@@ -260,6 +260,8 @@ class Relinked:
     links: tuple[tuple[int, int, str], ...] = ()
     """Links the edit puts on words: ``(offset, length, address)``, UTF-16
     units of ``text``; each becomes a text-url entity."""
+    drop: frozenset[int] = frozenset()
+    """Indexes of the post's own entities left out of the edited post."""
 
 
 @dataclass(frozen=True)
@@ -1062,6 +1064,7 @@ def _reentities(post: Linked, edit: Relinked) -> list[object]:
     out = [
         _clone(entity, edit.spans[index], edit.urls.get(index, ''))
         for index, entity in enumerate(post.raw)
+        if index not in edit.drop
     ]
     out += [_clone(post.raw[i], (o, n), url) for i, o, n, url in edit.clones]
     if not edit.emoji and not edit.links:

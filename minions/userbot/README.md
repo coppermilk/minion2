@@ -253,6 +253,17 @@ Only an id of the catalog passes; an unknown id or a tag that does not read
 text. `desc` takes no tags (a description has no entities). The emoji a
 post already carries stay where they are, with the same ids.
 
+**Dropping a premium emoji.** `{"post": 1190, "action": "drop_emoji",
+"old": "<emoji id>"}` removes every occurrence of that emoji from the post
+with its glyph and one space (the one before it, else the one after); text and every other entity
+stay, shifted by UTF-16. Only ids in `DROPPABLE` (`core/tgedit.py`; today
+no. 51, `5413595874750148652`) may go, any other id is `protected`, so the
+watch buttons and the rest stay locked; widening the list is a reviewed
+change, not a package. An id the post does not carry: `not_found`; a post
+left without any other premium emoji: `no_premium_emoji`; a cut across
+another entity: `formatting`. Roll back with an `edit` that writes the tag
+again (the journal row keeps the entities).
+
 **A link on words.** An `edit` may carry `link_to`, one `https` address
 (no space, quote or angle bracket, up to 2000 characters): the words the
 edit writes (`new`, not empty, no premium emoji -- else `link_emoji`) become
