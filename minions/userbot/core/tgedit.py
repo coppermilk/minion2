@@ -14,7 +14,10 @@ site repository's ``data/tgedit/``)::
         {"post": 1164, "action": "link", "old": "https://a", "new": "https://b"},
         {"post": 1142, "action": "delete"},
         {"post": 0, "action": "desc", "new": "appended to the about"},
-        {"post": 0, "action": "pin_new", "new": "a new post, pinned"}]}]}
+        {"post": 0, "action": "pin_new", "new": "a new post, pinned"},
+        {"post": 1170, "action": "pin", "new": "on"},
+        {"post": 0, "action": "about", "old": "the whole current about",
+         "new": "the whole new about"}]}]}
 
 Approval is the merge into the site's ``main``: the site build refuses a
 package that breaks this schema, so this module only parses the feed and
@@ -49,8 +52,12 @@ network or Telegram, so every rule is under a test:
   any premium emoji, are skipped as ``no_premium_emoji`` (the channel's
   rule: every text carries an emoji of Tema's sets). An edit only
   removing words passes: it writes nothing new. A description cannot
-  carry entities at all, so every ``desc`` is skipped -- the about is
-  changed by hand.
+  carry entities at all (Telegram does not take a custom emoji there),
+  so the rule does not apply to it: ``about`` replaces the whole
+  description with plain text, ``old`` being the current one character
+  for character. The append ``desc`` stays skipped for good;
+* **pin / unpin** -- ``pin`` on an existing post: ``new`` is ``on`` (pin
+  without notifying) or ``off`` (unpin). The post must exist.
 
 Offsets are UTF-16 code units, Telegram's entity unit, as in ``relink``.
 """
@@ -73,9 +80,14 @@ DELETE = 'delete'
 LINK = 'link'
 DESC = 'desc'
 PIN_NEW = 'pin_new'
-ACTIONS = (EDIT, DELETE, LINK, DESC, PIN_NEW)
-CHANNEL_ACTIONS = (DESC, PIN_NEW)
+PIN = 'pin'
+ABOUT = 'about'
+ACTIONS = (EDIT, DELETE, LINK, DESC, PIN_NEW, PIN, ABOUT)
+CHANNEL_ACTIONS = (DESC, PIN_NEW, ABOUT)
 """Actions on the channel itself; they carry ``post`` 0."""
+PIN_ON, PIN_OFF = 'on', 'off'
+PIN_STATES = (PIN_ON, PIN_OFF)
+"""What a ``pin`` item's ``new`` says: pin the post, or unpin it."""
 
 MAX_DELETES = 15
 """Hard ceiling on deletions per package; the config may only lower it."""
@@ -344,10 +356,12 @@ def _require(n: int, item: Item) -> None:
         raise _fail(
             n, f'{item.action} needs post {"0" if on_channel else ">0"}'
         )
-    needs_old = item.action in {EDIT, LINK}
-    needs_new = item.action in {LINK, DESC, PIN_NEW}
+    needs_old = item.action in {EDIT, LINK, ABOUT}
+    needs_new = item.action in {LINK, DESC, PIN_NEW, PIN, ABOUT}
     if (needs_old and not item.old) or (needs_new and not item.new):
         raise _fail(n, f'{item.action} needs a non-empty old/new')
+    if item.action == PIN and item.new not in PIN_STATES:
+        raise _fail(n, f'pin needs new to be one of {PIN_STATES}')
     if item.link_to and (item.action != EDIT or not item.new):
         raise _fail(n, 'link_to goes with an edit that has a new text')
 
@@ -795,6 +809,24 @@ def plan_about(about: str, item: Item, guard: Guard) -> tuple[str, str]:
     return '', NO_PREMIUM_EMOJI
 
 
+def plan_about_set(about: str, item: Item, guard: Guard) -> str:
+    """Dry-run a whole new description: '' when it may be written, else why.
+
+    ``item.old`` must be the current description exactly (the journal keeps
+    it, so the change can be rolled back by writing ``old`` again). It is
+    plain text: Telegram takes no entities there, so the channel's
+    premium-emoji rule does not apply to it.
+    """
+    problems = (
+        (guard.names(item.new), PROTECTED),
+        (bool(_TAG_PIECE.search(item.new)), MARKUP),
+        (about == item.new, ALREADY),
+        (about != item.old, NOT_FOUND),
+        (len(item.new) > ABOUT_LIMIT, TOO_LONG),
+    )
+    return next((why for hit, why in problems if hit), '')
+
+
 def plan_pin(recent: list[str], item: Item, guard: Guard) -> str:
     """Dry-run a new pinned post: '' when it may go out, else why not.
 
@@ -815,10 +847,13 @@ def plan_pin(recent: list[str], item: Item, guard: Guard) -> str:
 
 
 def by_post(items: tuple[Item, ...]) -> dict[int, tuple[Item, ...]]:
-    """Group the post items (not the channel ones) by post, in order."""
+    """Group the edit/link/delete items by post, in order.
+
+    Channel items and pins are written by their own steps.
+    """
     out: dict[int, list[Item]] = {}
     for item in items:
-        if item.action not in CHANNEL_ACTIONS:
+        if item.action not in CHANNEL_ACTIONS and item.action != PIN:
             out.setdefault(item.post, []).append(item)
     return {post: tuple(group) for post, group in out.items()}
 
