@@ -39,6 +39,11 @@ network or Telegram, so every rule is under a test:
   or a broken tag skips the item: it never reaches the channel as raw
   markup or as a plain glyph. A description cannot carry entities, so a
   tag there is skipped too;
+* **a link on words** -- an ``edit`` may carry ``link_to``, an ``https``
+  address: the words the edit writes (``new``, which must not be empty
+  and carries no premium emoji, else ``link_emoji``) become a link to
+  it, a real text-url entity, never raw markup. An edit whose words meet
+  another link is skipped as ``formatting``;
 * **no channel text without a premium emoji** -- a pin_new whose ``new``
   carries no tag, and an edit that writes words into a post left without
   any premium emoji, are skipped as ``no_premium_emoji`` (the channel's
@@ -97,14 +102,19 @@ NO_RIGHTS = 'no_rights'
 CONFLICT = 'conflict'
 FAILED = 'failed'
 MARKUP = 'markup'
+LINK_EMOJI = 'link_emoji'
 UNKNOWN_EMOJI = 'unknown_emoji'
 NO_PREMIUM_EMOJI = 'no_premium_emoji'
 """Why an item was skipped or failed; the config maps each to words."""
 
 EMOJI = 'emoji'
 """The entity kind of a premium (custom) emoji."""
+NEW_LINK = 'new_link'
+"""The entity kind of a link an edit just put on its words."""
+LINK_LIMIT = 2000
+"""Longest address an edit may link to, in characters."""
 
-_KEYS = frozenset({'post', 'action', 'old', 'new', 'only_if_empty'})
+_KEYS = frozenset({'post', 'action', 'old', 'new', 'only_if_empty', 'link_to'})
 _PACKAGE_KEYS = frozenset({'id', 'author', 'why', 'edits'})
 _ID = re.compile(r'[0-9]+-[a-z0-9]+(?:-[a-z0-9]+)*')
 """A package id: the number of the note it came from, a dash, a word."""
@@ -113,6 +123,8 @@ _TAG = re.compile(
     r'<tg-emoji emoji-id="([0-9]{1,20})">([^<>]{1,16})</tg-emoji>'
 )
 """One premium emoji in new text: its id and the glyph it covers."""
+_ADDRESS = re.compile(r'https://[^\s<>"\'\x00-\x1f\x7f]+')
+"""An address a link may point to: https, no space, quote or angle."""
 _TAG_PIECE = re.compile(r'</?tg-emoji|emoji-id=')
 """What is left of a tag that ``_TAG`` did not read: broken markup."""
 
@@ -130,6 +142,8 @@ class Item:
     old: str = ''
     new: str = ''
     only_if_empty: bool = False
+    link_to: str = ''
+    """An ``edit`` only: the address the words of ``new`` link to."""
 
 
 @dataclass(frozen=True)
@@ -193,6 +207,8 @@ class PostPlan:
     urls: dict[int, str] = field(default_factory=dict)
     emoji: tuple[tuple[int, int, str], ...] = ()
     delete: bool = False
+    links: tuple[tuple[int, int, str], ...] = ()
+    """Links the edits put on words: ``(offset, length, address)``, UTF-16."""
 
     @property
     def changes(self) -> bool:
@@ -281,6 +297,7 @@ def _item(n: int, raw: object) -> Item:
         old=_text(n, raw.get('old', '')),
         new=_text(n, raw.get('new', '')),
         only_if_empty=raw.get('only_if_empty', False) is True,
+        link_to=_address(n, raw.get('link_to', '')),
     )
     _require(n, item)
     return item
@@ -307,6 +324,19 @@ def _text(n: int, value: object) -> str:
     return value
 
 
+def _address(n: int, value: object) -> str:
+    """Return a ``link_to``: '' (none) or one https address."""
+    if value == '':
+        return ''
+    if (
+        not isinstance(value, str)
+        or len(value) > LINK_LIMIT
+        or not _ADDRESS.fullmatch(value)
+    ):
+        raise _fail(n, 'link_to must be one https address')
+    return value
+
+
 def _require(n: int, item: Item) -> None:
     """Check the fields each action needs."""
     on_channel = item.action in CHANNEL_ACTIONS
@@ -318,6 +348,8 @@ def _require(n: int, item: Item) -> None:
     needs_new = item.action in {LINK, DESC, PIN_NEW}
     if (needs_old and not item.old) or (needs_new and not item.new):
         raise _fail(n, f'{item.action} needs a non-empty old/new')
+    if item.link_to and (item.action != EDIT or not item.new):
+        raise _fail(n, 'link_to goes with an edit that has a new text')
 
 
 def check_limits(items: tuple[Item, ...], max_deletes: int) -> None:
@@ -505,6 +537,8 @@ class _Draft:
     urls: dict[int, str] = field(default_factory=dict)
     added: dict[int, str] = field(default_factory=dict)
     """Entity index -> id of a premium emoji an edit added."""
+    linked: dict[int, str] = field(default_factory=dict)
+    """Entity index -> address of a link an edit put on its words."""
 
     def __post_init__(self) -> None:
         """Start from the post as read."""
@@ -517,6 +551,10 @@ class _Draft:
         return tuple(
             (*self.spans[i], ident) for i, ident in self.added.items()
         )
+
+    def links(self) -> tuple[tuple[int, int, str], ...]:
+        """Return the added links as (offset, length, address), in UTF-16."""
+        return tuple((*self.spans[i], url) for i, url in self.linked.items())
 
     def shown(self, index: int) -> str:
         """Return the text an entity currently covers."""
@@ -554,12 +592,9 @@ class _Draft:
 
     def edit(self, item: Item) -> str:
         """Dry-run and apply one text edit; return '' or why it is skipped."""
-        if self.guard.names(item.old) or self.guard.names(item.new):
-            return PROTECTED
-        try:
-            new = read_markup(item.new, self.guard.emoji)
-        except MarkupError as exc:
-            return exc.reason
+        new = self._words(item)
+        if isinstance(new, str):
+            return new
         count = self.text.count(item.old)
         if count != 1:
             return NOT_FOUND if count == 0 else AMBIGUOUS
@@ -567,11 +602,55 @@ class _Draft:
             _units(self.text[: self.text.index(item.old)]),
             _units(item.old),
         )
-        why = self._cuts(where, removes=not new.text) or self._bare(new)
+        why = (
+            self._cuts(where, removes=not new.text)
+            or self._nested(where, item.link_to)
+            or self._bare(new)
+        )
         if not why:
             self.splice(where, new.text)
             self._decorate(where[0], new)
+            if item.link_to:
+                self._enlink(where[0], new.text, item.link_to)
         return why
+
+    def _words(self, item: Item) -> Markup | str:
+        """Return the new words read from their tags, or why it is skipped."""
+        guard = self.guard
+        if any(map(guard.names, (item.old, item.new, item.link_to))):
+            return PROTECTED
+        try:
+            new = read_markup(item.new, guard.emoji)
+        except MarkupError as exc:
+            return exc.reason
+        # a link covers words, not a premium emoji
+        return LINK_EMOJI if item.link_to and new.spans else new
+
+    def _nested(self, where: tuple[int, int], url: str) -> str:
+        """Return ``FORMATTING`` when a link would meet another link.
+
+        A link on words that sit in, touch or swallow another link (one
+        of the post's or one an earlier edit added) cannot be sent.
+        """
+        if not url:
+            return ''
+        for index, span in enumerate(self.spans):
+            kind = self.kinds[index]
+            if kind in {relink.HIDDEN, relink.VISIBLE, NEW_LINK} and (
+                _overlaps(span, where)
+            ):
+                return FORMATTING
+        return ''
+
+    def _enlink(self, at: int, text: str, url: str) -> None:
+        """Add the link entity over the words just spliced in at ``at``.
+
+        Added after the splice, like an emoji: later edits shift it, and
+        ``_nested`` keeps another link off it.
+        """
+        self.spans.append((at, _units(text)))
+        self.kinds.append(NEW_LINK)
+        self.linked[len(self.spans) - 1] = url
 
     def _bare(self, new: Markup) -> str:
         """Return ``NO_PREMIUM_EMOJI`` when ``new`` would leave the post bare.
@@ -673,6 +752,7 @@ def plan_post(
         tuple(draft.spans[: len(post.spans)]),
         draft.urls,
         draft.emoji(),
+        links=draft.links(),
     )
 
 

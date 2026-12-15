@@ -241,6 +241,16 @@ Only an id of the catalog passes; an unknown id or a tag that does not read
 text. `desc` takes no tags (a description has no entities). The emoji a
 post already carries stay where they are, with the same ids.
 
+**A link on words.** An `edit` may carry `link_to`, one `https` address
+(no space, quote or angle bracket, up to 2000 characters): the words the
+edit writes (`new`, not empty, no premium emoji -- else `link_emoji`) become
+a link to it, a real `text_url` entity over those words, never raw markup.
+Words that meet another link -- the post's own or one an earlier edit of the
+package added -- are skipped as `formatting`; a protected address is
+`protected` as for every item. `link_to` goes with `edit` only: a link on a
+`link`, `delete`, `desc` or `pin_new` item breaks the package. The site's
+`tgedit_edit` command fills `new` with `old` when only a link is wanted.
+
 **No channel text without a premium emoji** (the channel's rule: every
 text carries an emoji of Tema's sets). A `pin_new` whose `new` has no tag,
 and an `edit` that writes words into a post with no premium emoji while
