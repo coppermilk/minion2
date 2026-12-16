@@ -6,14 +6,15 @@ Tema drops drafts (text, often with a photo) into the channel; the site's
 team picks one up through ``post_own`` (daetotyoma.com task 627). Only the
 fields the site's inbox keeps (``tg-drafts``, workers/go/src/inbox.mjs)
 leave here: message id, time, text, whether a photo or file is attached and
-the album number. No author and no file -- Telegram keeps the media and the
-poster sends it again by message id.
+the album number and the custom emoji of the text. No author and no file --
+Telegram keeps the media and the poster sends it again by message id.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from minion_core.richtext import EMOJI
 from minions.userbot.core.models import iso
 
 if TYPE_CHECKING:
@@ -28,17 +29,34 @@ MESSAGES = 30
 TEXT_CHARS = 4096
 
 
+def custom_emoji(msg: Msg) -> list[dict[str, object]]:
+    """Return the text's custom emoji as ``{offset, length, id}`` (characters).
+
+    The glyph in ``text`` is only the fallback a client without the emoji
+    shows; the id is what lets the poster put the same emoji back. A run
+    cut off by ``TEXT_CHARS`` is left out: it points past the sent text.
+    """
+    return [
+        {'offset': s.at, 'length': s.length, 'id': s.ref}
+        for s in msg.spans
+        if s.kind == EMOJI and s.ref and s.at + s.length <= TEXT_CHARS
+    ]
+
+
 def entry(msg: Msg) -> dict[str, object] | None:
     """One draft as the site stores it; None without text and media."""
     if not msg.id or not (msg.text.strip() or msg.media):
         return None
-    return {
+    row: dict[str, object] = {
         'msg_id': msg.id,
         'at': iso(msg.date.timestamp()) if msg.date else None,
         'text': msg.text[:TEXT_CHARS],
         'media': msg.media,
         'grouped_id': msg.grouped_id or None,
     }
+    if emoji := custom_emoji(msg):
+        row['custom_emoji'] = emoji
+    return row
 
 
 def body(messages: Sequence[Msg], now: float) -> dict[str, object]:

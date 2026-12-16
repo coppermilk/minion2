@@ -12,6 +12,9 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 from minion_core.adapters import userchat
+from minion_core.richtext import EMOJI
+from minion_core.richtext import LINK
+from minion_core.richtext import Span
 from minions.userbot.core import tgdrafts
 from minions.userbot.glue.drafts import DraftDeps
 from minions.userbot.glue.drafts import DraftReader
@@ -49,6 +52,31 @@ def test_entry_keeps_only_what_the_site_stores() -> None:
     plain = tgdrafts.entry(_msg(6, 'text only'))
     assert plain is not None
     assert (plain['media'], plain['grouped_id']) == (False, None)
+
+
+def test_custom_emoji_keep_their_id_and_place() -> None:
+    """Only emoji spans leave, as offset/length/id; plain text has no key."""
+    spans = (Span(EMOJI, 3, 1, '5300000000000000001'), Span(LINK, 0, 2, 'u'))
+    got = tgdrafts.entry(_msg(9, 'ab \u2614 c', spans=spans))
+    assert got is not None
+    assert got['custom_emoji'] == [
+        {'offset': 3, 'length': 1, 'id': '5300000000000000001'}
+    ]
+    plain = tgdrafts.entry(_msg(10, 'no emoji', spans=spans[1:]))
+    assert plain is not None
+    assert 'custom_emoji' not in plain
+
+
+def test_an_emoji_cut_off_by_the_text_limit_is_dropped() -> None:
+    """A run past TEXT_CHARS points outside the text that is sent."""
+    text = 'x' * (tgdrafts.TEXT_CHARS + 5)
+    spans = (
+        Span(EMOJI, tgdrafts.TEXT_CHARS - 1, 1, '1'),
+        Span(EMOJI, tgdrafts.TEXT_CHARS, 1, '2'),
+    )
+    got = tgdrafts.entry(_msg(11, text, spans=spans))
+    assert got is not None
+    assert [e['id'] for e in got['custom_emoji']] == ['1']  # type: ignore[attr-defined]
 
 
 def test_an_empty_message_is_not_a_draft() -> None:
