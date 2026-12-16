@@ -14,6 +14,7 @@ picks a phrase or an emoji, or reports back to the site.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from dataclasses import field
@@ -44,6 +45,10 @@ POSTED_CAP = 300
 # written BEFORE the send. The colon after the key keeps one key from
 # being a prefix of another when a failed send takes its mark back.
 DONE_MARKS = 'sitepost:'
+# The discussion group gets its copy of a channel post a moment after the
+# post: the first comment waits for it, this many tries, this far apart.
+COMMENT_TRIES = 3
+COMMENT_WAIT_SEC = 4.0
 
 
 @dataclass(frozen=True)
@@ -144,6 +149,51 @@ class SitePoster:
         log.info('poster: posted %s %r', post.key, post.title)
         for target, post_id in posts:
             await self.deps.on_posted(target, post_id)
+            await self._comment(target, post_id, post)
+
+    async def _comment(
+        self, target: int, post_id: int, post: SitePost
+    ) -> None:
+        """Put the post's first comment under it; never fails the post.
+
+        The post is already out and marked, so whatever goes wrong here --
+        unreadable markup, comments off, the discussion copy not there yet,
+        a refused send -- is a log line and nothing more.
+        """
+        if not post.comment:
+            return
+        try:
+            message = siteposts.message_of(post.comment)
+        except ValueError as exc:
+            log.warning('poster: %s comment: %s; not sent', post.key, exc)
+            return
+        thread = await self._comment_thread(target, post_id)
+        if thread is None:
+            log.warning(
+                'poster: %s has no discussion thread; comment not sent',
+                post.key,
+            )
+            return
+        chat, root = thread
+        text = userchat.Text(
+            message.text, message.spans, reply_to=root, thread=root
+        )
+        if await self.deps.account.send(chat, text):
+            log.info('poster: %s first comment sent', post.key)
+        else:
+            log.warning('poster: %s first comment did not go out', post.key)
+
+    async def _comment_thread(
+        self, target: int, post_id: int
+    ) -> tuple[int, int] | None:
+        """Find the post's discussion thread, waiting for its copy."""
+        for attempt in range(COMMENT_TRIES):
+            if attempt:
+                await asyncio.sleep(COMMENT_WAIT_SEC)
+            thread = await self.deps.account.discussion_thread(target, post_id)
+            if thread is not None:
+                return thread
+        return None
 
     async def _deliver_post(
         self, message: PremiumMessage, post: SitePost
