@@ -110,8 +110,10 @@ read is a log line (`comments: ...`) and keeps the last file.
 Tema's half-ready posts lie in `@draft_tg`. Every 10 minutes `DraftReader`
 (`glue/drafts.py` over `core/tgdrafts.py`) reads its last 30 messages and
 rewrites `outbox/tg-drafts.json`: `{v: 1, generated_at, messages: [{msg_id,
-at, text, media, grouped_id}]}`, newest first, no author and no file --
-Telegram keeps the photo. nas-update relays it (kind `tg-drafts`) when it
+at, text, media, grouped_id, custom_emoji?}]}`, newest first, no author and no file --
+Telegram keeps the photo. `custom_emoji` (only when the text has any)
+is `[{offset, length, id}]`: character offsets into `text`, `id` the
+document id of a premium emoji the glyph stands for. nas-update relays it (kind `tg-drafts`) when it
 changes. When the site's feed item carries `draft: {chat: "draft_tg",
 msg_id}`, the poster sends that message's media again with the site's text
 (`Account.send_copy`); a draft that cannot be sent falls back to the cover,
