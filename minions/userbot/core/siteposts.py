@@ -90,6 +90,8 @@ class SitePost:
     approved_at: float  # epoch; 0 when the feed's date is unreadable
     poll: SitePoll | None = None
     draft_msg: int = 0
+    # The post's first comment, in the post's own markup; '' = none.
+    comment: str = ''
     # When the post may go out (epoch); None = as soon as it is approved.
     publish_at: float | None = None
     # The feed carried a publish_at that is not a date with a zone: the
@@ -138,6 +140,7 @@ def _body_post(
         return None
     links = item.get('links')
     cover = item.get('cover')
+    comment = item.get('comment')
     return SitePost(
         key=key,
         title=str(item.get('title') or ''),
@@ -152,6 +155,7 @@ def _body_post(
         else '',
         approved_at=_epoch(item.get('approved_at')),
         draft_msg=_draft_msg(item.get('draft')),
+        comment=comment if isinstance(comment, str) else '',
     )
 
 

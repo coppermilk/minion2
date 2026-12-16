@@ -99,6 +99,16 @@ class _Account:
         self.sent.append(('text', chat, '', text))
         return 900 + len(self.sent) if self.text_ok else 0
 
+    # The discussion group of the channel: None = no copy of the post there.
+    thread: tuple[int, int] | None = (-1003, 77)
+    thread_calls: int = 0
+
+    async def discussion_thread(
+        self, channel: int, post_id: int
+    ) -> tuple[int, int] | None:
+        self.thread_calls += 1
+        return self.thread
+
 
 @dataclass
 class _Rig:
@@ -634,3 +644,78 @@ def test_send_copy_of_a_message_without_media_sends_nothing() -> None:
         account.send_copy(TARGET, ('draft_tg', 77), userchat.Text('x'))
     )
     assert got == 0
+
+
+# ------------------------------------------------- the first comment
+
+COMMENT = 'clean slate <tg-emoji emoji-id="12">!</tg-emoji>'
+
+
+@pytest.fixture(autouse=False)
+def _no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(aggregator, 'COMMENT_WAIT_SEC', 0.0)
+
+
+def test_the_comment_is_read_from_the_feed() -> None:
+    """A text under ``comment`` rides on the post; anything else is none."""
+    (with_it,) = siteposts.parse_feed(_feed(_item(comment=COMMENT)))
+    assert with_it.comment == COMMENT
+    (number,) = siteposts.parse_feed(_feed(_item(comment=5)))
+    assert number.comment == ''
+
+
+@pytest.mark.usefixtures('_no_wait')
+def test_a_post_with_a_comment_gets_it_in_the_thread(tmp_path: Path) -> None:
+    """After the post, the text goes in as a reply under the thread root."""
+    rig = _Rig(tmp_path, _feed(_item(comment=COMMENT)))
+    asyncio.run(rig.poster().poll(NOW))
+    post, comment = rig.account.sent
+    assert post[0] == 'photo'
+    kind, chat, _, text = comment
+    assert (kind, chat) == ('text', -1003)
+    assert (text.body, text.reply_to, text.thread) == ('clean slate !', 77, 77)
+    assert [(s.kind, s.ref) for s in text.spans] == [(richtext.EMOJI, '12')]
+
+
+@pytest.mark.usefixtures('_no_wait')
+def test_a_post_without_a_comment_sends_none(tmp_path: Path) -> None:
+    """No field: the account is not even asked for the thread."""
+    rig = _Rig(tmp_path, _feed(_item()))
+    asyncio.run(rig.poster().poll(NOW))
+    assert len(rig.account.sent) == 1
+    assert rig.account.thread_calls == 0
+
+
+@pytest.mark.usefixtures('_no_wait')
+def test_a_missing_thread_leaves_the_post_alone(tmp_path: Path) -> None:
+    """Comments off: tried a few times, then a log line; the post stands."""
+    account = _Account(thread=None)
+    rig = _Rig(tmp_path, _feed(_item(comment=COMMENT)), account=account)
+    poster = rig.poster()
+    asyncio.run(poster.poll(NOW))
+    asyncio.run(poster.poll(NOW + HOUR))
+    assert [kind for kind, *_ in account.sent] == ['photo']
+    assert account.thread_calls == aggregator.COMMENT_TRIES
+    assert len(poster.posted) == 1
+
+
+@pytest.mark.usefixtures('_no_wait')
+def test_a_refused_comment_is_not_sent_again(tmp_path: Path) -> None:
+    """The send fails once; the post is marked, so it is not retried."""
+    account = _Account()
+    rig = _Rig(tmp_path, _feed(_item(comment=COMMENT)), account=account)
+    account.text_ok = False
+    poster = rig.poster()
+    asyncio.run(poster.poll(NOW))
+    asyncio.run(poster.poll(NOW + HOUR))
+    assert [kind for kind, *_ in account.sent] == ['photo', 'text']
+    assert len(poster.posted) == 1
+
+
+@pytest.mark.usefixtures('_no_wait')
+def test_a_comment_with_unknown_markup_is_dropped(tmp_path: Path) -> None:
+    """Better no comment than a tag showing; the post is unaffected."""
+    rig = _Rig(tmp_path, _feed(_item(comment='<b>x</b>')))
+    asyncio.run(rig.poster().poll(NOW))
+    assert [kind for kind, *_ in rig.account.sent] == ['photo']
+    assert rig.account.thread_calls == 0
