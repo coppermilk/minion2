@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import copy
 import io
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -143,6 +144,20 @@ class Msg:
     # (0 = the message is not part of one).
     media: bool = False
     grouped_id: int = 0
+    # What the message says besides text, for the site's draft reader: the
+    # quoted part of the message it answers, the kind of its attachment and
+    # the facts of the file (see ``_media_facts``), and ``raw`` -- the
+    # compact element of the message without files. ``raw`` stays out of
+    # comparison and repr: it is evidence, not identity.
+    quote: str = ''
+    kind: str = ''
+    duration: int = 0
+    mime: str = ''
+    file_name: str = ''
+    size: int = 0
+    raw: dict[str, object] = field(
+        default_factory=dict, compare=False, repr=False
+    )
 
 
 @dataclass(frozen=True)
@@ -1060,9 +1075,116 @@ def _peer(raw: object) -> Peer:
     )
 
 
+# Telethon keys that carry no meaning for a reader or only noise: ids and
+# hashes of the file, thumbnails, peers, reactions and the text itself
+# (``Msg.text`` has it, ``custom_emoji`` has the entities).
+_RAW_DROP = frozenset({
+    'message', 'entities', 'file_reference', 'access_hash', 'thumbs',
+    'video_thumbs', 'sizes', 'peer_id', 'from_id', 'reactions', 'replies',
+    'views', 'forwards', 'edit_date', 'restriction_reason', 'fwd_from',
+})  # fmt: skip
+RAW_CHARS = 1500
+"""The most JSON characters ``Msg.raw`` may take (the site refuses more)."""
+
+
+def _compact(value: object) -> object:
+    """Turn a Telethon ``to_dict`` value into plain JSON, dropping noise."""
+    if isinstance(value, dict):
+        return {
+            str(k): _compact(v) for k, v in value.items() if k not in _RAW_DROP
+        }
+    if isinstance(value, (list, tuple)):
+        return [_compact(v) for v in value]
+    if isinstance(value, (bytes, bytearray)):
+        return None
+    if hasattr(value, 'isoformat'):
+        return value.isoformat()  # type: ignore[attr-defined]
+    return value
+
+
+def _raw(raw: object) -> dict[str, object]:
+    """Return the message's compact element, or a stub when it is too big."""
+    to_dict = getattr(raw, 'to_dict', None)
+    if not callable(to_dict):
+        return {}
+    try:
+        compact = _compact(to_dict())
+    except (TypeError, ValueError, AttributeError):
+        return {}
+    if not isinstance(compact, dict):
+        return {}
+    if len(json.dumps(compact, ensure_ascii=False)) <= RAW_CHARS:
+        return compact
+    media = compact.get('media')
+    return {
+        '_': compact.get('_'),
+        'truncated': True,
+        'media': (media or {}).get('_') if isinstance(media, dict) else None,
+    }
+
+
+def _names(items: object) -> dict[str, object]:
+    """Return document attributes keyed by their class name."""
+    return {type(a).__name__: a for a in (items or [])}  # type: ignore[attr-defined]
+
+
+_MEDIA_KINDS = {
+    'MessageMediaPhoto': 'photo',
+    'MessageMediaPoll': 'poll',
+    'MessageMediaWebPage': 'page',
+}
+
+
+def _document_kind(attrs: dict[str, object]) -> str:
+    """Return sticker | round | video | voice, else plain ``document``."""
+    if 'DocumentAttributeSticker' in attrs:
+        return 'sticker'
+    video = attrs.get('DocumentAttributeVideo')
+    if video is not None:
+        return 'round' if getattr(video, 'round_message', False) else 'video'
+    audio = attrs.get('DocumentAttributeAudio')
+    return 'voice' if getattr(audio, 'voice', False) else 'document'
+
+
+def _document_facts(doc: object) -> dict[str, object]:
+    """Return kind, duration, mime, file name and size of a document."""
+    attrs = _names(getattr(doc, 'attributes', None))
+    timed = attrs.get('DocumentAttributeVideo') or attrs.get(
+        'DocumentAttributeAudio'
+    )
+    file = attrs.get('DocumentAttributeFilename')
+    return {
+        'kind': _document_kind(attrs),
+        'duration': int(getattr(timed, 'duration', 0) or 0),
+        'mime': str(getattr(doc, 'mime_type', '') or ''),
+        'file_name': str(getattr(file, 'file_name', '') or ''),
+        'size': int(getattr(doc, 'size', 0) or 0),
+    }
+
+
+def _media_facts(media: object) -> dict[str, object]:
+    """Return kind and file facts of a message's attachment.
+
+    ``kind`` is photo | document | video | voice | round | sticker | poll |
+    page | other; no key at all when there is no attachment. A video
+    document with ``round_message`` is a circle, an audio one with
+    ``voice`` a voice note.
+    """
+    if media is None:
+        return {}
+    name = type(media).__name__
+    if name in _MEDIA_KINDS:
+        return {'kind': _MEDIA_KINDS[name]}
+    doc = getattr(media, 'document', None)
+    if name != 'MessageMediaDocument' or doc is None:
+        return {'kind': 'other'}
+    return _document_facts(doc)
+
+
 def _msg(raw: object) -> Msg:
     """Read a Telethon message into a Msg."""
     reply = getattr(raw, 'reply_to', None)
+    facts = _media_facts(getattr(raw, 'media', None))
     return Msg(
         id=int(getattr(raw, 'id', 0) or 0),
         chat_id=int(getattr(raw, 'chat_id', 0) or 0),
@@ -1077,6 +1199,13 @@ def _msg(raw: object) -> Msg:
         comments=_comments(getattr(raw, 'replies', None)),
         media=getattr(raw, 'media', None) is not None,
         grouped_id=int(getattr(raw, 'grouped_id', 0) or 0),
+        quote=str(getattr(reply, 'quote_text', '') or ''),
+        kind=str(facts.get('kind', '')),
+        duration=int(facts.get('duration', 0)),  # type: ignore[call-overload]
+        mime=str(facts.get('mime', '')),
+        file_name=str(facts.get('file_name', '')),
+        size=int(facts.get('size', 0)),  # type: ignore[call-overload]
+        raw=_raw(raw) if facts or reply is not None else {},
     )
 
 

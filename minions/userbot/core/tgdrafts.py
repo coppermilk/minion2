@@ -5,9 +5,11 @@
 Tema drops drafts (text, often with a photo) into the channel; the site's
 team picks one up through ``post_own`` (daetotyoma.com task 627). Only the
 fields the site's inbox keeps (``tg-drafts``, workers/go/src/inbox.mjs)
-leave here: message id, time, text, whether a photo or file is attached and
-the album number and the custom emoji of the text. No author and no file --
-Telegram keeps the media and the poster sends it again by message id.
+leave here: message id, time, text, whether a photo or file is attached,
+the album number, the custom emoji of the text, the reply it is, the
+attachment's kind and file facts and the compact ``raw`` element. No author
+and no file -- Telegram keeps the media and the poster sends it again by
+message id.
 """
 
 from __future__ import annotations
@@ -43,6 +45,27 @@ def custom_emoji(msg: Msg) -> list[dict[str, object]]:
     ]
 
 
+def extras(msg: Msg) -> dict[str, object]:
+    """Return what a reader needs beside the text; absent fields are left out.
+
+    The reply (id and the quoted part), the attachment's kind and file
+    facts, and ``raw`` -- the compact element of the message. A message
+    that answers another is how a reader ties "post unchanged" to the draft
+    it is about.
+    """
+    found: dict[str, object] = {
+        'reply_to_msg_id': msg.reply_to,
+        'reply_quote': msg.quote[:TEXT_CHARS],
+        'kind': msg.kind,
+        'duration': msg.duration,
+        'mime': msg.mime,
+        'file_name': msg.file_name,
+        'size': msg.size,
+        'raw': msg.raw,
+    }
+    return {key: value for key, value in found.items() if value}
+
+
 def entry(msg: Msg) -> dict[str, object] | None:
     """One draft as the site stores it; None without text and media."""
     if not msg.id or not (msg.text.strip() or msg.media):
@@ -56,6 +79,7 @@ def entry(msg: Msg) -> dict[str, object] | None:
     }
     if emoji := custom_emoji(msg):
         row['custom_emoji'] = emoji
+    row.update(extras(msg))
     return row
 
 
