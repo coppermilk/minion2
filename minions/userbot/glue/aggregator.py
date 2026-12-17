@@ -18,6 +18,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from minion_core.adapters import feed as feeds
@@ -160,12 +161,10 @@ class SitePoster:
         unreadable markup, comments off, the discussion copy not there yet,
         a refused send -- is a log line and nothing more.
         """
-        if not post.comment:
+        if not (post.comment or post.comment_draft_msg):
             return
-        try:
-            message = siteposts.message_of(post.comment)
-        except ValueError as exc:
-            log.warning('poster: %s comment: %s; not sent', post.key, exc)
+        caption = self._caption(post)
+        if caption is None:
             return
         thread = await self._comment_thread(target, post_id)
         if thread is None:
@@ -175,13 +174,32 @@ class SitePoster:
             )
             return
         chat, root = thread
-        text = userchat.Text(
-            message.text, message.spans, reply_to=root, thread=root
-        )
-        if await self.deps.account.send(chat, text):
+        comment = replace(caption, reply_to=root, thread=root)
+        if await self._send_comment(chat, post, comment):
             log.info('poster: %s first comment sent', post.key)
         else:
             log.warning('poster: %s first comment did not go out', post.key)
+
+    async def _send_comment(
+        self, chat: int, post: SitePost, comment: userchat.Text
+    ) -> int:
+        """Send the comment: the draft's picture (text = caption) or text."""
+        if post.comment_draft_msg:
+            draft = (siteposts.DRAFT_CHAT, post.comment_draft_msg)
+            return await self.deps.account.send_copy(chat, draft, comment)
+        return await self.deps.account.send(chat, comment)
+
+    @staticmethod
+    def _caption(post: SitePost) -> userchat.Text | None:
+        """Return the comment text (empty: a picture); None if unreadable."""
+        if not post.comment:
+            return userchat.Text('')
+        try:
+            message = siteposts.message_of(post.comment)
+        except ValueError as exc:
+            log.warning('poster: %s comment: %s; not sent', post.key, exc)
+            return None
+        return userchat.Text(message.text, message.spans)
 
     async def _comment_thread(
         self, target: int, post_id: int

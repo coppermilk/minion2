@@ -39,6 +39,7 @@ that day is an extraction, not a rewrite.
 from __future__ import annotations
 
 import copy
+import io
 import logging
 import time
 from dataclasses import dataclass
@@ -461,7 +462,12 @@ class Account:
 
         Telegram keeps the file: the same media object is sent again, so
         nothing is downloaded or stored here. 0 when the message is gone,
-        has no media, or the send did not go out.
+        has no media, or the send did not go out. ``text.reply_to`` makes
+        it a reply (a comment under a post, with the discussion root).
+
+        An image sent to Telegram as a file stays a file when the media
+        object is reused, and a comment must show the picture itself: such
+        a document is downloaded once into memory and sent as a photo.
         """
         source, msg_id = draft
         raw = await self._call(
@@ -471,11 +477,21 @@ class Account:
         if media is None:
             _LOG.warning('draft %s/%s has no media to send', source, msg_id)
             return 0
+        file: object = media
+        if text.reply_to and _is_image_file(media):
+            data = await self._call(
+                READ, self.client.download_media(raw, file=bytes)
+            )
+            if not isinstance(data, bytes) or not data:
+                _LOG.warning('draft %s/%s did not download', source, msg_id)
+                return 0
+            file = _named_bytes(data)
+        kwargs = _caption_kwargs(text)
+        if text.reply_to:
+            kwargs['reply_to'] = text.reply_to
         sent = await self._call(
             WRITE,
-            self.client.send_file(
-                chat, media, caption=text.body, **_caption_kwargs(text)
-            ),
+            self.client.send_file(chat, file, caption=text.body, **kwargs),
         )
         return _sent_id(sent)
 
@@ -907,6 +923,19 @@ def _send_kwargs(text: Text) -> dict[str, object]:
     if text.reply_to:
         kwargs['reply_to'] = text.reply_to
     return kwargs
+
+
+def _is_image_file(media: object) -> bool:
+    """Tell whether ``media`` is an image attached as a document (a file)."""
+    document = getattr(media, 'document', None)
+    return str(getattr(document, 'mime_type', '')).startswith('image/')
+
+
+def _named_bytes(data: bytes) -> io.BytesIO:
+    """Wrap image bytes so Telethon sends them as a photo, not a file."""
+    buffer = io.BytesIO(data)
+    buffer.name = 'picture.jpg'
+    return buffer
 
 
 def _caption_kwargs(text: Text) -> dict[str, object]:

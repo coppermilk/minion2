@@ -32,6 +32,7 @@ from tests.conftest import install_telethon_stub
 from tests.test_userchat import _gate
 
 if TYPE_CHECKING:
+    import io
     from pathlib import Path
 
 TARGET = -1002
@@ -719,3 +720,112 @@ def test_a_comment_with_unknown_markup_is_dropped(tmp_path: Path) -> None:
     asyncio.run(rig.poster().poll(NOW))
     assert [kind for kind, *_ in rig.account.sent] == ['photo']
     assert rig.account.thread_calls == 0
+
+
+# ------------------------------------- the picture as the first comment
+
+PICTURE = 20  # a message of the drafts channel
+
+
+def test_the_comment_picture_is_read_from_the_feed() -> None:
+    """A positive integer rides on the post; anything else is none."""
+    (ok,) = siteposts.parse_feed(_feed(_item(comment_draft_msg_id=PICTURE)))
+    assert ok.comment_draft_msg == PICTURE
+    for bad in ('20', 0, -3, True, None):
+        (post,) = siteposts.parse_feed(_feed(_item(comment_draft_msg_id=bad)))
+        assert post.comment_draft_msg == 0
+
+
+@pytest.mark.usefixtures('_no_wait')
+def test_the_picture_goes_into_the_thread_with_the_text_as_caption(
+    tmp_path: Path,
+) -> None:
+    """The draft's media is sent as a reply under the root; text = caption."""
+    rig = _Rig(
+        tmp_path, _feed(_item(comment=COMMENT, comment_draft_msg_id=PICTURE))
+    )
+    asyncio.run(rig.poster().poll(NOW))
+    post, comment = rig.account.sent
+    assert post[0] == 'photo'
+    kind, chat, source, text = comment
+    assert (kind, chat, source) == ('draft', -1003, f'draft_tg/{PICTURE}')
+    assert (text.body, text.reply_to, text.thread) == ('clean slate !', 77, 77)
+
+
+@pytest.mark.usefixtures('_no_wait')
+def test_a_picture_alone_has_an_empty_caption(tmp_path: Path) -> None:
+    """No text comment: the picture still goes, without a caption."""
+    rig = _Rig(tmp_path, _feed(_item(comment_draft_msg_id=PICTURE)))
+    asyncio.run(rig.poster().poll(NOW))
+    (_, picture) = rig.account.sent
+    assert picture[0] == 'draft'
+    assert picture[3].body == ''
+
+
+@pytest.mark.usefixtures('_no_wait')
+def test_a_missing_draft_picture_leaves_the_post_alone(tmp_path: Path) -> None:
+    """The draft is gone: one try, a log line, the post stands once."""
+    account = _Account(draft_ok=False)
+    rig = _Rig(
+        tmp_path, _feed(_item(comment_draft_msg_id=PICTURE)), account=account
+    )
+    poster = rig.poster()
+    asyncio.run(poster.poll(NOW))
+    asyncio.run(poster.poll(NOW + HOUR))
+    assert [kind for kind, *_ in account.sent] == ['photo', 'draft']
+    assert len(poster.posted) == 1
+
+
+def test_a_reply_copy_of_an_image_file_goes_as_a_photo() -> None:
+    """A document with an image type is downloaded and sent as bytes."""
+    install_telethon_stub()
+    raw = SimpleNamespace(
+        media=SimpleNamespace(document=SimpleNamespace(mime_type='image/jpeg'))
+    )
+
+    class Client:
+        sent: Any = None
+
+        async def get_messages(self, chat: str, **kw: object) -> object:
+            return raw
+
+        async def download_media(self, msg: object, **kw: object) -> bytes:
+            assert (msg, kw) == (raw, {'file': bytes})
+            return b'jpeg-bytes'
+
+        async def send_file(
+            self, chat: int, file: io.BytesIO, **kw: object
+        ) -> object:
+            self.sent = (chat, file.read(), file.name, kw['reply_to'])
+            return SimpleNamespace(id=SENT_ID)
+
+    client = Client()
+    account = userchat.Account(client, _gate())
+    text = userchat.Text('', reply_to=77, thread=77)
+    got = asyncio.run(account.send_copy(TARGET, ('draft_tg', PICTURE), text))
+    assert got == SENT_ID
+    assert client.sent == (TARGET, b'jpeg-bytes', 'picture.jpg', 77)
+
+
+def test_a_reply_copy_of_a_photo_reuses_the_media() -> None:
+    """A photo needs no download; the reply target rides along."""
+    install_telethon_stub()
+    media = SimpleNamespace(photo=object())
+
+    class Client:
+        sent: Any = None
+
+        async def get_messages(self, chat: str, **kw: object) -> object:
+            return SimpleNamespace(media=media)
+
+        async def send_file(
+            self, chat: int, file: object, **kw: object
+        ) -> object:
+            self.sent = (file, kw['reply_to'])
+            return SimpleNamespace(id=SENT_ID)
+
+    client = Client()
+    account = userchat.Account(client, _gate())
+    text = userchat.Text('', reply_to=77, thread=77)
+    asyncio.run(account.send_copy(TARGET, ('draft_tg', PICTURE), text))
+    assert client.sent == (media, 77)
