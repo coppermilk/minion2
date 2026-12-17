@@ -245,14 +245,15 @@ class SitePoster:
     ) -> int:
         """Send one post as its draft's media, cover or text; 0 if none landed.
 
-        The draft's photo is sent first when the post names one; a draft
+        The draft's media is sent first when the post names one (the whole
+        album when the draft is part of one); a draft
         that cannot be sent falls back to the cover, then to text, so an
         approved post is never lost over its picture.
         """
         text = userchat.Text(message.text, message.spans)
         cover = post.cover
         if post.draft_msg:
-            post_id = await self.deps.account.send_copy(
+            post_id = await self.deps.account.send_draft(
                 target, (siteposts.DRAFT_CHAT, post.draft_msg), text
             )
             if post_id:

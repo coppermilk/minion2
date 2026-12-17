@@ -74,6 +74,9 @@ DM = 'dm'
 PROBE = 'probe'
 """The request kinds the gate paces separately."""
 
+ALBUM_MAX = 10
+"""Telegram's most frames in one album."""
+
 SLOW_CALL_SEC = 5.0
 """A call slower than this is read as a flood Telethon absorbed for us.
 
@@ -478,6 +481,65 @@ class Account:
             ),
         )
         return _sent_id(sent)
+
+    async def send_draft(
+        self, chat: int, draft: tuple[str, int], text: Text
+    ) -> int:
+        """Send ``draft`` as it was dropped: a whole album, or one message.
+
+        A draft that belongs to an album (a shared ``grouped_id``) goes out
+        as ONE album with every frame, ``text`` as the caption of the first;
+        copying only the named message would post one frame of the three
+        Tema sent. A message with no album, or an album whose other frames
+        are gone, is ``send_copy`` as before. Returns the id of the first
+        message sent; 0 when nothing went out.
+        """
+        source, msg_id = draft
+        raw = await self._call(
+            READ, self.client.get_messages(source, ids=msg_id)
+        )
+        group = int(getattr(raw, 'grouped_id', 0) or 0)
+        if not group:
+            return await self.send_copy(chat, draft, text)
+        frames = await self._album(source, msg_id, group)
+        if len(frames) < 2:  # noqa: PLR2004 -- one frame is no album
+            return await self.send_copy(chat, draft, text)
+        sent = await self._call(
+            WRITE,
+            self.client.send_file(
+                chat,
+                [getattr(frame, 'media', None) for frame in frames],
+                caption=text.body,
+                **_album_kwargs(text),
+            ),
+        )
+        # An album answers with a list of messages: the first one is the post.
+        if isinstance(sent, list):
+            sent = sent[0] if sent else None
+        return _sent_id(sent)
+
+    async def _album(
+        self, source: str, msg_id: int, group: int
+    ) -> list[object]:
+        """Return the album's messages with media, oldest first.
+
+        An album's frames have neighbouring ids and at most ``ALBUM_MAX``
+        of them, so one read around ``msg_id`` finds them all; a frame that
+        was deleted comes back as None and is skipped.
+        """
+        ids = range(max(msg_id - ALBUM_MAX + 1, 1), msg_id + ALBUM_MAX)
+        got = await self._call(
+            READ, self.client.get_messages(source, ids=list(ids))
+        )
+        frames = [
+            m
+            for m in (got if isinstance(got, list) else [])
+            if m is not None
+            and int(getattr(m, 'grouped_id', 0) or 0) == group
+            and getattr(m, 'media', None) is not None
+        ]
+        frames.sort(key=lambda m: int(getattr(m, 'id', 0) or 0))
+        return frames[:ALBUM_MAX]
 
     async def send_poll(
         self, chat: int, question: str, options: Sequence[str]
@@ -914,6 +976,24 @@ def _caption_kwargs(text: Text) -> dict[str, object]:
     if text.html:
         return {'parse_mode': 'html'}
     return {'formatting_entities': entities(text.body, text.spans)}
+
+
+def _album_kwargs(text: Text) -> dict[str, object]:
+    """Return the keyword arguments a Text implies for an album's caption.
+
+    Telethon sends an album through its own path, which ignores
+    ``formatting_entities``; a ``parse_mode`` function that hands back the
+    text with its entities as they are is the one way premium emoji and
+    links survive in the caption.
+    """
+    if text.html:
+        return {'parse_mode': 'html'}
+    found = entities(text.body, text.spans)
+
+    def keep(_: str) -> tuple[str, list[object]]:
+        return text.body, found
+
+    return {'parse_mode': keep}
 
 
 def _sent_id(got: object) -> int:

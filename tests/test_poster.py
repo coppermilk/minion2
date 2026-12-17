@@ -95,6 +95,11 @@ class _Account:
         self.sent.append(('draft', chat, f'{draft[0]}/{draft[1]}', text))
         return 900 + len(self.sent) if self.draft_ok else 0
 
+    async def send_draft(
+        self, chat: int, draft: tuple[str, int], text: userchat.Text
+    ) -> int:
+        return await self.send_copy(chat, draft, text)
+
     async def send(self, chat: int, text: userchat.Text) -> int:
         self.sent.append(('text', chat, '', text))
         return 900 + len(self.sent) if self.text_ok else 0
@@ -644,6 +649,140 @@ def test_send_copy_of_a_message_without_media_sends_nothing() -> None:
         account.send_copy(TARGET, ('draft_tg', 77), userchat.Text('x'))
     )
     assert got == 0
+
+
+class _Draft:
+    """A fake channel history: frames by id, and the sends that landed."""
+
+    def __init__(self, frames: dict[int, tuple[int, str | None]]) -> None:
+        self.frames = {
+            i: SimpleNamespace(id=i, grouped_id=group, media=media, message='')
+            for i, (group, media) in frames.items()
+        }
+        self.sent: list[tuple[int, object, dict[str, object]]] = []
+        self.reads: list[object] = []
+        self.fail = False
+
+    async def get_messages(self, chat: str, **kw: object) -> object:
+        assert chat == 'draft_tg'
+        ids: Any = kw['ids']
+        self.reads.append(ids)
+        if isinstance(ids, list):
+            return [self.frames.get(i) for i in ids]
+        return self.frames.get(ids)
+
+    async def send_file(self, chat: int, file: object, **kw: object) -> object:
+        if self.fail:
+            msg = 'MEDIA_INVALID'
+            raise ValueError(msg)
+        self.sent.append((chat, file, kw))
+        if isinstance(file, list):
+            return [SimpleNamespace(id=SENT_ID + i) for i in range(len(file))]
+        return SimpleNamespace(id=SENT_ID)
+
+
+def _send_draft(client: _Draft, msg_id: int, text: userchat.Text) -> int:
+    install_telethon_stub()
+    account = userchat.Account(client, _gate())
+    return asyncio.run(account.send_draft(TARGET, ('draft_tg', msg_id), text))
+
+
+def test_send_draft_sends_a_three_photo_album_whole() -> None:
+    """Tema's three photos in one draft leave as one album, not one frame."""
+    client = _Draft(
+        {26: (0, 'text-only'), 27: (77, 'a'), 28: (77, 'b'), 29: (77, 'c')}
+    )
+    got = _send_draft(client, 27, userchat.Text('caption'))
+    assert got == SENT_ID
+    [(chat, file, kw)] = client.sent
+    assert (chat, file, kw['caption']) == (TARGET, ['a', 'b', 'c'], 'caption')
+
+
+def test_send_draft_album_from_any_frame_is_the_same_album() -> None:
+    """The post may name the album's last frame: the order stays by id."""
+    client = _Draft({27: (77, 'a'), 28: (77, 'b'), 29: (77, 'c')})
+    _send_draft(client, 29, userchat.Text('x'))
+    assert client.sent[0][1] == ['a', 'b', 'c']
+
+
+def test_send_draft_sends_a_video_and_a_card_as_one_album() -> None:
+    """The bingo album: a video and a photo share one send_file list."""
+    client = _Draft(
+        {20: (0, 'comment-pic'), 21: (14, 'video'), 22: (14, 'card')}
+    )
+    assert _send_draft(client, 21, userchat.Text('bingo')) == SENT_ID
+    [(chat, file, _)] = client.sent
+    assert (chat, file) == (TARGET, ['video', 'card'])
+
+
+def test_send_draft_leaves_other_albums_and_loose_messages_out() -> None:
+    """Frames of another album, text-only and deleted ids stay behind."""
+    client = _Draft(
+        {27: (77, 'a'), 28: (77, 'b'), 29: (88, 'other'), 30: (0, 'solo')}
+    )
+    _send_draft(client, 27, userchat.Text('x'))
+    assert client.sent[0][1] == ['a', 'b']
+
+
+def test_send_draft_without_an_album_goes_as_before() -> None:
+    """A message with no grouped_id is the one media object, as send_copy."""
+    client = _Draft({27: (0, 'a'), 28: (0, 'b')})
+    assert _send_draft(client, 27, userchat.Text('hello')) == SENT_ID
+    [(chat, file, kw)] = client.sent
+    assert (chat, file, kw['caption']) == (TARGET, 'a', 'hello')
+    assert 'parse_mode' not in kw
+
+
+def test_send_draft_of_an_album_cut_to_one_frame_is_a_single_send() -> None:
+    """The other frames were deleted: the one left goes as a plain copy."""
+    client = _Draft({27: (77, 'a')})
+    assert _send_draft(client, 27, userchat.Text('x')) == SENT_ID
+    assert client.sent[0][1] == 'a'
+
+
+def test_send_draft_of_a_message_without_media_sends_nothing() -> None:
+    """A text-only or deleted draft is 0; the caller uses the cover."""
+    client = _Draft({27: (0, None)})
+    assert _send_draft(client, 27, userchat.Text('x')) == 0
+    assert _send_draft(client, 99, userchat.Text('x')) == 0
+    assert client.sent == []
+
+
+def test_send_draft_album_that_fails_is_zero() -> None:
+    """A refused album is 0, so the cover/text fallback still posts."""
+    client = _Draft({27: (77, 'a'), 28: (77, 'b')})
+    client.fail = True
+    assert _send_draft(client, 27, userchat.Text('x')) == 0
+
+
+def test_send_draft_album_keeps_the_caption_entities() -> None:
+    """Albums drop formatting_entities: parse_mode carries the entities."""
+    client = _Draft({27: (77, 'a'), 28: (77, 'b')})
+    text = userchat.Text(
+        'hi *', spans=[richtext.Span(richtext.EMOJI, 3, 1, '11')]
+    )
+    _send_draft(client, 27, text)
+    kw = client.sent[0][2]
+    assert 'formatting_entities' not in kw
+    body, found = kw['parse_mode']('ignored')
+    assert body == 'hi *'
+    assert len(found) == 1
+
+
+def test_send_draft_album_html_caption_uses_the_html_mode() -> None:
+    """A template that ships markup keeps its html mode in an album."""
+    client = _Draft({27: (77, 'a'), 28: (77, 'b')})
+    _send_draft(client, 27, userchat.Text('<b>x</b>', html=True))
+    assert client.sent[0][2]['parse_mode'] == 'html'
+
+
+def test_poster_sends_the_drafts_album_through_the_account(
+    tmp_path: Path,
+) -> None:
+    """An approved post whose draft is an album asks for the draft whole."""
+    rig = _Rig(tmp_path, _feed(_item(draft=DRAFT)))
+    asyncio.run(rig.poster().poll(NOW))
+    assert [row[0] for row in rig.account.sent] == ['draft']
 
 
 # ------------------------------------------------- the first comment
