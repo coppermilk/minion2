@@ -1098,7 +1098,7 @@ def _compact(value: object) -> object:
     if isinstance(value, (bytes, bytearray)):
         return None
     if hasattr(value, 'isoformat'):
-        return value.isoformat()  # type: ignore[attr-defined]
+        return value.isoformat()
     return value
 
 
