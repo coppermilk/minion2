@@ -92,6 +92,8 @@ class SitePost:
     draft_msg: int = 0
     # The post's first comment, in the post's own markup; '' = none.
     comment: str = ''
+    # A picture for the first comment: a message of DRAFT_CHAT; 0 = none.
+    comment_draft_msg: int = 0
     # When the post may go out (epoch); None = as soon as it is approved.
     publish_at: float | None = None
     # The feed carried a publish_at that is not a date with a zone: the
@@ -156,6 +158,7 @@ def _body_post(
         approved_at=_epoch(item.get('approved_at')),
         draft_msg=_draft_msg(item.get('draft')),
         comment=comment if isinstance(comment, str) else '',
+        comment_draft_msg=_message_id(item.get('comment_draft_msg_id')),
     )
 
 
@@ -167,6 +170,13 @@ def _draft_msg(draft: object) -> int:
     if not isinstance(msg_id, int) or isinstance(msg_id, bool):
         return 0
     return max(msg_id, 0)
+
+
+def _message_id(value: object) -> int:
+    """Message id from a feed number; 0 when it is not a positive integer."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        return 0
+    return max(value, 0)
 
 
 def _poll_post(key: str, item: dict[str, object]) -> SitePost | None:
