@@ -130,3 +130,104 @@ def test_an_empty_read_keeps_the_last_file(tmp_path: Path) -> None:
     assert asyncio.run(_reader(tmp_path, []).read(NOW + 60)) is False
     path = tmp_path / 'outbox' / tgdrafts.OUTBOX_FILE
     assert json.loads(path.read_text())['messages'][0]['msg_id'] == FIVE
+
+
+def test_entry_carries_reply_kind_and_file_facts() -> None:
+    """A reply, voice facts and raw reach the site; empty ones do not."""
+    voice = tgdrafts.entry(
+        _msg(
+            31,
+            media=True,
+            reply_to=27,
+            quote='post',
+            kind='voice',
+            duration=12,
+            mime='audio/ogg',
+            size=4096,
+            raw={'_': 'Message'},
+        )
+    )
+    assert voice is not None
+    assert voice['reply_to_msg_id'] == 27  # noqa: PLR2004
+    assert voice['reply_quote'] == 'post'
+    assert (voice['kind'], voice['duration']) == ('voice', 12)
+    assert (voice['mime'], voice['size']) == ('audio/ogg', 4096)
+    assert voice['raw'] == {'_': 'Message'}
+    plain = tgdrafts.entry(_msg(32, 'text'))
+    assert plain is not None
+    assert set(plain) == {'msg_id', 'at', 'text', 'media', 'grouped_id'}
+
+
+def _tl(name: str, **fields: object) -> SimpleNamespace:
+    """Return a stand-in for a Telethon class (the adapter reads its name)."""
+    return type(name, (SimpleNamespace,), {})(**fields)
+
+
+def _doc(*attrs: object, mime: str = 'video/mp4') -> SimpleNamespace:
+    doc = SimpleNamespace(attributes=list(attrs), mime_type=mime, size=900)
+    return _tl('MessageMediaDocument', document=doc)
+
+
+def test_media_facts_name_the_attachment() -> None:
+    """Photo, voice, circle, video, sticker and a plain image document."""
+    facts = userchat._media_facts
+    assert facts(None) == {}
+    assert facts(_tl('MessageMediaPhoto')) == {'kind': 'photo'}
+    assert facts(_tl('MessageMediaPoll'))['kind'] == 'poll'
+    assert facts(_tl('MessageMediaWebPage'))['kind'] == 'page'
+    assert facts(_tl('MessageMediaGeo'))['kind'] == 'other'
+    voice = _tl('DocumentAttributeAudio', voice=True, duration=7)
+    got = facts(_doc(voice, mime='audio/ogg'))
+    assert (got['kind'], got['duration'], got['mime']) == (
+        'voice',
+        7,
+        'audio/ogg',
+    )
+    video = _tl('DocumentAttributeVideo', round_message=False, duration=3)
+    assert facts(_doc(video))['kind'] == 'video'
+    circle = _tl('DocumentAttributeVideo', round_message=True, duration=3)
+    assert facts(_doc(circle))['kind'] == 'round'
+    assert facts(_doc(_tl('DocumentAttributeSticker')))['kind'] == 'sticker'
+    named = _tl('DocumentAttributeFilename', file_name='download (8).jpg')
+    got = facts(_doc(named, mime='image/jpeg'))
+    assert (got['kind'], got['file_name'], got['size']) == (
+        'document',
+        'download (8).jpg',
+        900,
+    )
+
+
+def test_raw_drops_noise_and_stays_small() -> None:
+    """Hashes, bytes and thumbnails leave; a too big element becomes a stub."""
+    big = SimpleNamespace(
+        to_dict=lambda: {
+            '_': 'Message',
+            'id': 5,
+            'message': 'text is elsewhere',
+            'date': SEEN,
+            'media': {
+                '_': 'MessageMediaDocument',
+                'document': {'access_hash': 1, 'thumbs': [1], 'blob': b'x'},
+            },
+        }
+    )
+    got = userchat._raw(big)
+    assert got['id'] == 5  # noqa: PLR2004
+    assert 'message' not in got
+    assert got['date'] == SEEN.isoformat()
+    assert got['media'] == {
+        '_': 'MessageMediaDocument',
+        'document': {'blob': None},
+    }
+    huge = SimpleNamespace(
+        to_dict=lambda: {
+            '_': 'Message',
+            'media': {'_': 'X', 'pad': 'a' * 2000},
+        }
+    )
+    assert userchat._raw(huge) == {
+        '_': 'Message',
+        'truncated': True,
+        'media': 'X',
+    }
+    assert userchat._raw(object()) == {}
