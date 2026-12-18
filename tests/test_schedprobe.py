@@ -5,18 +5,24 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import UTC
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from minion_core.adapters import userchat
 from minions.userbot.core import schedprobe
 from minions.userbot.glue.schedprobe import ProbeDeps
 from minions.userbot.glue.schedprobe import ScheduleProbe
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
 LIMIT = 400  # the fake Telegram refuses a date beyond this many days
 DAY = 86400.0
+FLOOD = 'flood'
 OLD = 7  # a message that was queued before the probe
 
 
@@ -139,3 +145,73 @@ def test_other_chats_commands_are_not_this_ones() -> None:
 async def _never(_text: str) -> None:
     said = 'nothing may be said'
     raise AssertionError(said)
+
+
+def _probe(
+    tmp_path: Path, account: _Account, said: list[str]
+) -> ScheduleProbe:
+    async def say(text: str) -> None:
+        said.append(text)
+
+    deps = ProbeDeps(
+        account=account,  # type: ignore[arg-type]
+        say=say,
+        outbox=tmp_path / 'outbox',
+        marker=tmp_path / 'schedule-probe.done',
+    )
+    return ScheduleProbe(deps)
+
+
+def test_the_outbox_record_has_the_site_fields(tmp_path: Path) -> None:
+    """The site reads exactly these keys; the probes it made are counted."""
+    account = _Account(config={'scheduled_limit': 100})
+    probe = _probe(tmp_path, account, [])
+    asyncio.run(probe.run())
+    data = json.loads(
+        (tmp_path / 'outbox' / 'schedule-probe.json').read_text()
+    )
+    assert set(data) == {
+        'v',
+        'horizon_days',
+        'queue_len',
+        'limit_config',
+        'removed',
+        'queue_after',
+        'at',
+    }
+    assert data['v'] == 1
+    assert data['horizon_days'] == LIMIT - 1
+    assert data['queue_len'] == data['queue_after'] == 1
+    assert data['limit_config'] == {'scheduled_limit': 100}
+    assert data['removed'] > 0
+
+
+def test_an_unmeasured_horizon_is_null_not_zero(tmp_path: Path) -> None:
+    """A refused probe writes None: the site must not read it as 0 days."""
+    probe = _probe(tmp_path, _Account(refuse=userchat.TOO_MUCH), [])
+    asyncio.run(probe.run())
+    data = json.loads(
+        (tmp_path / 'outbox' / 'schedule-probe.json').read_text()
+    )
+    assert data['horizon_days'] is None
+
+
+def test_the_automatic_run_happens_once_per_version(tmp_path: Path) -> None:
+    """After a restart with the marker in place nothing is probed again."""
+    said: list[str] = []
+    probe = _probe(tmp_path, _Account(), said)
+    asyncio.run(probe.autorun())
+    asyncio.run(_probe(tmp_path, _Account(), said).autorun())
+    assert len(said) == 1
+
+
+def test_a_failed_automatic_run_leaves_no_marker(tmp_path: Path) -> None:
+    """No marker means the next start tries again."""
+    account = _Account()
+
+    async def broken() -> list[int] | None:
+        raise OSError(FLOOD)
+
+    account.scheduled_ids = broken  # type: ignore[method-assign]
+    asyncio.run(_probe(tmp_path, account, []).autorun())
+    assert not (tmp_path / 'schedule-probe.done').exists()

@@ -94,6 +94,7 @@ from minions.userbot.glue.links import load_link_params
 from minions.userbot.glue.profiles import ServiceModes
 from minions.userbot.glue.reactions import CommentDeps
 from minions.userbot.glue.reactions import CommentWatch
+from minions.userbot.glue.schedprobe import MARKER_FILE as PROBE_MARKER
 from minions.userbot.glue.schedprobe import ProbeDeps
 from minions.userbot.glue.schedprobe import ScheduleProbe
 from minions.userbot.glue.status import STATUS_WARM_PEERS
@@ -157,6 +158,7 @@ class Userbot:
         self.grid_task: asyncio.Task[None] | None = None
         self.comments_task: asyncio.Task[None] | None = None
         self.drafts_task: asyncio.Task[None] | None = None
+        self.probe_task: asyncio.Task[None] | None = None
         self.startup_task: asyncio.Task[None] | None = None
         rt = codec.section(self.settings, 'runtime')
         # One door to Telegram, one gate in front of it: every service this
@@ -440,7 +442,12 @@ class Userbot:
         )
         # One-off /probe_schedule: Telegram's scheduled-message limits.
         self.probe = ScheduleProbe(
-            ProbeDeps(account=self.account, say=self.say)
+            ProbeDeps(
+                account=self.account,
+                say=self.say,
+                outbox=pdir / OUTBOX_DIR,
+                marker=pdir / PROBE_MARKER,
+            )
         )
         # The cabinet ("shkaf"): command-only, so it rides the poster's dir.
         self.cabinet = Cabinet(

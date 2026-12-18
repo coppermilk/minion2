@@ -11,6 +11,8 @@ the queue and Telegram's client configuration.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -84,3 +86,31 @@ def report(lines: list[str], queue: int | None) -> str:
     left = 'unreadable' if queue is None else str(queue)
     head = 'schedule probe (Saved Messages only)'
     return '\n'.join([head, *lines, f'queue after cleanup: {left}'])
+
+
+@dataclass(frozen=True)
+class Measured:
+    """What one run saw, before it is worded for the site or the operator."""
+
+    found: Horizon | None
+    queue_len: int
+    limit_config: Mapping[str, object] | None  # None: configuration unreadable
+    removed: int  # probes this run scheduled and deleted again
+    queue_after: int | None
+
+
+def record(measured: Measured) -> dict[str, object]:
+    """Build outbox/schedule-probe.json for the site (v:1).
+
+    ``horizon_days`` is the farthest day known to work (None: not measured).
+    """
+    found, config = measured.found, measured.limit_config
+    return {
+        'v': 1,
+        'horizon_days': None if found is None else found.accepted,
+        'queue_len': measured.queue_len,
+        'limit_config': None if config is None else dict(config),
+        'removed': measured.removed,
+        'queue_after': measured.queue_after,
+        'at': datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'),
+    }
