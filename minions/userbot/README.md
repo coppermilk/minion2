@@ -43,7 +43,7 @@ minions/userbot/
   glue/                   # the collaborators that DO touch Telethon
     aggregator (SitePoster), reactions (CommentWatch),
     stories (StoryWatch), comod (Cabinet), users (AudienceLog),
-    links (LinkKeeper), tgedit (ChannelEditor), grid (GridKeeper),
+    links (LinkKeeper), history (HistoryExport), tgedit (ChannelEditor), grid (GridKeeper),
     status (StatusReport), commands (CommandRouter), profiles (ServiceModes)
   dev/                    # developer tools, not the running bot
     dump_emoji_ids, tgedit_check
@@ -105,6 +105,24 @@ one history read, no thread opened -- and rewrites
 `discussion` is false when none does. nas-update relays the file to the
 site's inbox (kind `tg-comments`) when a count changes. A failed or empty
 read is a log line (`comments: ...`) and keeps the last file.
+
+**One-off history export (daetotyoma.com task 741).** The site has no post
+older than its public page reaches. Putting `history-request.json` --
+`{"from": "2025-11-01", "to": "2026-01-31"}`, both days kept -- into the
+service's state dir (next to `outbox/`) makes `HistoryExport`
+(`glue/history.py` over `core/history.py`) read the channel's history back
+to `from` once (pages of 100, paced by the gate, nothing sent to Telegram),
+delete the request, and write `outbox/tg-history-1.json` ...
+`tg-history-N.json` (N <= 6): `{v: 1, generated_at, complete, part, of,
+posts: [{id, at, text, media, views, forwards, comments, reactions:
+[{emoji | custom | paid, count}]}]}`, oldest first, no photo or video.
+Each file is at most 16000 characters, nas-update's relay limit, so a long
+period is several files; more than six is an error and writes nothing.
+`complete` is false when the read ended before a post older than `from`
+(channel start or a failed page), so a short file is never taken for a
+whole period. It runs inside the bot because a second process on the same
+session would share its auth key with the running one. The site's inbox
+must name the kinds `tg-history-1` ... `tg-history-6` to take the files.
 
 **Drafts from the closed channel @draft_tg (daetotyoma.com task 627).**
 Tema's half-ready posts lie in `@draft_tg`. Every 10 minutes `DraftReader`
