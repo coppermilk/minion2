@@ -96,6 +96,17 @@ in the section of the engine that reads it.**
 | `emoji` | the unified premium-emoji catalog, each entry tagged with its `type` |
 | `texts` | what the operator sees: `/help`, the `/status` legend and glyphs, the words that suppress a sticker |
 
+**`/probe_schedule` (daetotyoma.com task 738, one-off).** Measures how far
+ahead Telegram takes a scheduled message, from the control chat only. Each
+probe is one message scheduled in **Saved Messages** (never a channel) and
+deleted at once; the horizon is searched at 180 -> 365 -> 730 days, then
+bisected to the day. The queue limit is not filled up to: the report prints
+the queue length and any `schedul*` entry of Telegram's client configuration
+(`help.getAppConfig`). Leftover probes are deleted at the end and the queue
+is read back (`queue after cleanup` must equal `queue before`). Messages
+that were queued before are never touched. Logic: `core/schedprobe.py`;
+Telethon side: `glue/schedprobe.py`, `Account.place_scheduled`.
+
 **Comment counts for the site.** The site's `telegram` tool reads the
 channel's public page, which shows no comment counts. Every 30 minutes
 `CommentCounter` (`glue/comments.py`) reads the channel's last 30 posts --
