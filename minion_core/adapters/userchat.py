@@ -320,6 +320,21 @@ def paces(runtime: dict[str, object]) -> Gate:
     )
 
 
+SCHEDULED = 'scheduled'
+TOO_LATE = 'too_late'
+TOO_MUCH = 'too_much'
+REFUSED = 'refused'
+"""How Telegram answered a scheduled send (``Placed.outcome``)."""
+
+
+@dataclass(frozen=True)
+class Placed:
+    """The answer to one scheduled send: what happened, and the new id."""
+
+    outcome: str
+    msg_id: int = 0
+
+
 @dataclass
 class Account:
     """One Telegram user account, paced and typed.
@@ -755,6 +770,64 @@ class Account:
             )
         return out
 
+    async def place_scheduled(self, text: str, when: datetime) -> Placed:
+        """Schedule ``text`` in Saved Messages -- never anywhere else.
+
+        The refusals the caller must tell apart (a date too far ahead, a
+        full queue) come back as an outcome; ``_call`` alone would flatten
+        them into None.
+        """
+
+        async def work() -> Placed:
+            try:
+                sent = await self.client.send_message(
+                    'me', text, schedule=when
+                )
+            except Exception as exc:  # noqa: BLE001 -- classified below
+                return Placed(_refusal(exc))
+            return Placed(SCHEDULED, _sent_id(sent))
+
+        got = await self._call(WRITE, work())
+        return got if isinstance(got, Placed) else Placed(REFUSED)
+
+    async def scheduled_ids(self) -> list[int] | None:
+        """Return the ids queued in Saved Messages; None when unreadable."""
+        from telethon.tl.functions.messages import GetScheduledHistoryRequest
+
+        peer = await self._call(READ, self.client.get_input_entity('me'))
+        if peer is None:
+            return None
+        got = await self._call(
+            READ, self.client(GetScheduledHistoryRequest(peer, 0))
+        )
+        if got is None:
+            return None
+        return [int(raw.id) for raw in getattr(got, 'messages', None) or ()]
+
+    async def delete_scheduled(self, ids: list[int]) -> bool:
+        """Delete queued Saved Messages without sending them."""
+        from telethon.tl.functions.messages import (
+            DeleteScheduledMessagesRequest,
+        )
+
+        peer = await self._call(READ, self.client.get_input_entity('me'))
+        if peer is None:
+            return False
+        got = await self._call(
+            WRITE, self.client(DeleteScheduledMessagesRequest(peer, ids))
+        )
+        return got is not None
+
+    async def app_config(self) -> dict[str, object] | None:
+        """Return Telegram's client configuration; None when unreadable."""
+        from telethon.tl.functions.help import GetAppConfigRequest
+
+        got = await self._call(READ, self.client(GetAppConfigRequest(0)))
+        raw = getattr(got, 'config', None)
+        if raw is None:
+            return None
+        return _json_object(raw)
+
     def pacing(self) -> list[Lane]:
         """Report every lane of the gate, for an operator readout."""
         return self.gate.lanes()
@@ -1023,6 +1096,34 @@ def _album_kwargs(text: Text) -> dict[str, object]:
         return text.body, found
 
     return {'parse_mode': keep}
+
+
+def _refusal(exc: Exception) -> str:
+    """Name a refused scheduled send by the error Telegram raised."""
+    name = type(exc).__name__
+    if 'ScheduleDateTooLate' in name:
+        return TOO_LATE
+    if 'ScheduleTooMuch' in name:
+        return TOO_MUCH
+    return REFUSED
+
+
+def _json_object(raw: object) -> dict[str, object]:
+    """Flatten a ``JsonObject`` (key/value pairs) into a plain dict."""
+    out: dict[str, object] = {}
+    for pair in getattr(raw, 'value', None) or ():
+        out[str(pair.key)] = _json_value(pair.value)
+    return out
+
+
+def _json_value(raw: object) -> object:
+    """Read one ``JsonValue``: scalars as they are, containers recursively."""
+    items = getattr(raw, 'value', None)
+    if isinstance(items, list):
+        if items and hasattr(items[0], 'key'):
+            return _json_object(raw)
+        return [_json_value(item) for item in items]
+    return items
 
 
 def _sent_id(got: object) -> int:

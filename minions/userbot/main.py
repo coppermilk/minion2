@@ -94,6 +94,8 @@ from minions.userbot.glue.links import load_link_params
 from minions.userbot.glue.profiles import ServiceModes
 from minions.userbot.glue.reactions import CommentDeps
 from minions.userbot.glue.reactions import CommentWatch
+from minions.userbot.glue.schedprobe import ProbeDeps
+from minions.userbot.glue.schedprobe import ScheduleProbe
 from minions.userbot.glue.status import STATUS_WARM_PEERS
 from minions.userbot.glue.status import StatusReport
 from minions.userbot.glue.stories import StoryDeps
@@ -436,6 +438,10 @@ class Userbot:
         self.drafts = DraftReader(
             DraftDeps(account=self.account, outbox=pdir / OUTBOX_DIR)
         )
+        # One-off /probe_schedule: Telegram's scheduled-message limits.
+        self.probe = ScheduleProbe(
+            ProbeDeps(account=self.account, say=self.say)
+        )
         # The cabinet ("shkaf"): command-only, so it rides the poster's dir.
         self.cabinet = Cabinet(
             CabinetDeps(
@@ -473,7 +479,7 @@ class Userbot:
         """
         if msg.chat_id != self.config.source:
             return False
-        return await self.links.command(text)
+        return await self.links.command(text) or await self.probe.command(text)
 
     async def status_report(self) -> None:
         """Post the pending/posted/reaction diagnostics to the source chat."""
