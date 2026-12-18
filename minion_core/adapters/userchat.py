@@ -112,6 +112,21 @@ class Peer:
 
 
 @dataclass(frozen=True)
+class Tally:
+    """One reaction's count under a post.
+
+    ``emoji`` is the glyph of a standard reaction; a custom (premium) one
+    has none and carries its ``custom`` document id instead; ``paid`` is the
+    star reaction, which has neither.
+    """
+
+    count: int
+    emoji: str = ''
+    custom: str = ''
+    paid: bool = False
+
+
+@dataclass(frozen=True)
 class Msg:
     """One message, reduced to what this project ever reads off one.
 
@@ -158,6 +173,10 @@ class Msg:
     raw: dict[str, object] = field(
         default_factory=dict, compare=False, repr=False
     )
+    # Channel-post numbers: None when Telegram does not report them.
+    views: int | None = None
+    forwards: int | None = None
+    tallies: tuple[Tally, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -191,13 +210,17 @@ class Slice:
     """Which slice of a chat's history to read.
 
     ``mine`` restricts to our own messages (finding our posts in a channel);
-    ``under`` reads a discussion thread; ``ids`` fetches exact messages.
+    ``under`` reads a discussion thread; ``ids`` fetches exact messages;
+    ``before`` starts at messages older than that moment and ``older_than``
+    at messages with a lower id (paging back through a long history).
     """
 
     limit: int = 1
     under: int = 0
     ids: int = 0
     mine: bool = False
+    before: datetime | None = None
+    older_than: int = 0
 
 
 @dataclass(frozen=True)
@@ -381,13 +404,7 @@ class Account:
 
     async def history(self, chat: int | str, span: Slice) -> list[Msg]:
         """Read a slice of a chat's history, newest first ([] on failure)."""
-        kwargs: dict[str, object] = {'limit': span.limit}
-        if span.under:
-            kwargs['reply_to'] = span.under
-        if span.ids:
-            kwargs['ids'] = span.ids
-        if span.mine:
-            kwargs['from_user'] = 'me'
+        kwargs = _history_args(span)
         got = await self._call(READ, self.client.get_messages(chat, **kwargs))
         if got is None:
             return []
@@ -1181,6 +1198,20 @@ def _media_facts(media: object) -> dict[str, object]:
     return _document_facts(doc)
 
 
+def _history_args(span: Slice) -> dict[str, object]:
+    """Translate a ``Slice`` into ``get_messages`` arguments."""
+    wanted: dict[str, object] = {
+        'reply_to': span.under,
+        'ids': span.ids,
+        'offset_date': span.before,
+        'offset_id': span.older_than,
+    }
+    kwargs = {key: value for key, value in wanted.items() if value}
+    if span.mine:
+        kwargs['from_user'] = 'me'
+    return {'limit': span.limit, **kwargs}
+
+
 def _msg(raw: object) -> Msg:
     """Read a Telethon message into a Msg."""
     reply = getattr(raw, 'reply_to', None)
@@ -1206,6 +1237,29 @@ def _msg(raw: object) -> Msg:
         file_name=str(facts.get('file_name', '')),
         size=int(facts.get('size', 0)),  # type: ignore[call-overload]
         raw=_raw(raw) if facts or reply is not None else {},
+        views=_count(getattr(raw, 'views', None)),
+        forwards=_count(getattr(raw, 'forwards', None)),
+        tallies=_tallies(getattr(raw, 'reactions', None)),
+    )
+
+
+def _count(value: object) -> int | None:
+    """Return a reported counter as an int; None when Telegram sent none."""
+    return None if value is None else int(str(value))
+
+
+def _tallies(reactions: object) -> tuple[Tally, ...]:
+    """Read a post's reaction tally (see ``Tally``), in Telegram's order."""
+    results = getattr(reactions, 'results', None) or []
+    return tuple(
+        Tally(
+            count=int(getattr(one, 'count', 0) or 0),
+            emoji=str(getattr(kind, 'emoticon', '') or ''),
+            custom=str(getattr(kind, 'document_id', '') or ''),
+            paid=type(kind).__name__ == 'ReactionPaid',
+        )
+        for one in results
+        for kind in [getattr(one, 'reaction', None)]
     )
 
 

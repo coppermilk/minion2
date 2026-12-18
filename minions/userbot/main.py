@@ -62,6 +62,7 @@ from minions.userbot.core.config import read_json
 from minions.userbot.core.config import resolve_session_backup
 from minions.userbot.core.config import resolve_session_path
 from minions.userbot.core.config import resolve_state_dir
+from minions.userbot.core.history import REQUEST_FILE
 from minions.userbot.core.runtime import configure_logging
 from minions.userbot.core.runtime import touch_health
 from minions.userbot.core.runtime import watchdog
@@ -87,6 +88,8 @@ from minions.userbot.glue.grid import JOURNAL_FILE as GRID_JOURNAL
 from minions.userbot.glue.grid import GridDeps
 from minions.userbot.glue.grid import GridKeeper
 from minions.userbot.glue.grid import load_grid_params
+from minions.userbot.glue.history import ExportDeps
+from minions.userbot.glue.history import HistoryExport
 from minions.userbot.glue.links import STATE_FILE as LINKS_FILE
 from minions.userbot.glue.links import LinkDeps
 from minions.userbot.glue.links import LinkKeeper
@@ -155,6 +158,7 @@ class Userbot:
         self.grid_task: asyncio.Task[None] | None = None
         self.comments_task: asyncio.Task[None] | None = None
         self.drafts_task: asyncio.Task[None] | None = None
+        self.history_task: asyncio.Task[None] | None = None
         self.startup_task: asyncio.Task[None] | None = None
         rt = codec.section(self.settings, 'runtime')
         # One door to Telegram, one gate in front of it: every service this
@@ -435,6 +439,16 @@ class Userbot:
         # written to the outbox for the site. Read-only, like the counter.
         self.drafts = DraftReader(
             DraftDeps(account=self.account, outbox=pdir / OUTBOX_DIR)
+        )
+        # History export: one read of the channel's past posts per request
+        # file (task 741), written to the outbox. Read-only.
+        self.history = HistoryExport(
+            ExportDeps(
+                account=self.account,
+                channel=lambda: self.live_targets()[0],
+                request=pdir / REQUEST_FILE,
+                outbox=pdir / OUTBOX_DIR,
+            )
         )
         # The cabinet ("shkaf"): command-only, so it rides the poster's dir.
         self.cabinet = Cabinet(
