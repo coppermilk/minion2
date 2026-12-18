@@ -150,6 +150,7 @@ class ServiceModes:
         bot.comments_task = asyncio.create_task(bot.comments.loop())
         bot.drafts_task = asyncio.create_task(bot.drafts.loop())
         bot.history_task = asyncio.create_task(bot.history.loop())
+        bot.probe_task = asyncio.create_task(bot.probe.autorun())
         bot.startup_task = asyncio.create_task(self._startup_backfill())
 
     async def _startup_backfill(self) -> None:
@@ -182,6 +183,7 @@ class ServiceModes:
             bot.comments_task,
             bot.drafts_task,
             bot.history_task,
+            bot.probe_task,
         ):
             cancel(task)
         bot.startup_task = None
@@ -194,6 +196,7 @@ class ServiceModes:
         bot.comments_task = None
         bot.drafts_task = None
         bot.history_task = None
+        bot.probe_task = None
 
     def _profile_dir(self, mode: str) -> Path:
         """Return the state dir for MODE: base for live, base/test for test."""
