@@ -9,6 +9,10 @@ changes. A failed or empty read is logged and leaves the last file in place:
 an unreadable channel is not a channel without drafts. An account that
 cannot see the channel reads nothing, so the file never appears and the log
 says so (``drafts: ...``).
+
+Every read is also shown to ``on_read`` -- the sender of the drafts'
+pictures (``glue/draftfiles.py``), which needs the same messages and must
+not read the channel a second time for them.
 """
 
 from __future__ import annotations
@@ -26,6 +30,8 @@ from minions.userbot.core import siteposts
 from minions.userbot.core import tgdrafts
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from collections.abc import Sequence
     from pathlib import Path
 
 log = logging.getLogger('userbot')
@@ -40,6 +46,8 @@ class DraftDeps:
     account: userchat.Account
     outbox: Path  # outbox/ of the profile's state dir
     chat: str = siteposts.DRAFT_CHAT
+    # Who else wants the messages of each read (the pictures' sender).
+    on_read: Callable[[Sequence[userchat.Msg]], None] | None = None
 
 
 @dataclass
@@ -73,6 +81,8 @@ class DraftReader:
                 'drafts: %s read returned nothing; file kept', self.deps.chat
             )
             return False
+        if self.deps.on_read is not None:
+            self.deps.on_read(got)
         body = tgdrafts.body(got, now)
         path = self.deps.outbox / tgdrafts.OUTBOX_FILE
         if path.exists() and _same(path, body):
