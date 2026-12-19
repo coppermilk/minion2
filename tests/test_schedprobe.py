@@ -23,6 +23,8 @@ if TYPE_CHECKING:
 LIMIT = 400  # the fake Telegram refuses a date beyond this many days
 DAY = 86400.0
 FLOOD = 'flood'
+CAP = 50  # queue length at which the fake refuses
+FLOOD_AT = 20
 OLD = 7  # a message that was queued before the probe
 
 
@@ -76,6 +78,8 @@ class _Account:
     queue: list[int] = field(default_factory=lambda: [OLD])
     config: dict[str, object] | None = field(default_factory=dict)
     refuse: str | None = None
+    cap: int | None = None  # queue length at which Telegram says too much
+    flood_at: int | None = None  # queue length at which a flood stops writes
     now: float = 0.0
     next_id: int = 100
 
@@ -87,6 +91,10 @@ class _Account:
     ) -> userchat.Placed:
         if self.refuse:
             return userchat.Placed(self.refuse)
+        if self.cap is not None and len(self.queue) >= self.cap:
+            return userchat.Placed(userchat.TOO_MUCH)
+        if self.flood_at is not None and len(self.queue) >= self.flood_at:
+            return userchat.Placed(userchat.REFUSED)
         days = round((when - datetime.now(UTC)).total_seconds() / DAY)
         if days >= LIMIT:
             return userchat.Placed(userchat.TOO_LATE)
@@ -177,6 +185,8 @@ def test_the_outbox_record_has_the_site_fields(tmp_path: Path) -> None:
         'limit_config',
         'removed',
         'queue_after',
+        'queue_limit',
+        'queue_limit_exact',
         'at',
     }
     assert data['v'] == 1
@@ -215,3 +225,45 @@ def test_a_failed_automatic_run_leaves_no_marker(tmp_path: Path) -> None:
     account.scheduled_ids = broken  # type: ignore[method-assign]
     asyncio.run(_probe(tmp_path, account, []).autorun())
     assert not (tmp_path / 'schedule-probe.done').exists()
+
+
+def _record(tmp_path: Path, account: _Account) -> dict[str, object]:
+    asyncio.run(_probe(tmp_path, account, []).run())
+    path = tmp_path / 'outbox' / 'schedule-probe.json'
+    data: dict[str, object] = json.loads(path.read_text())
+    return data
+
+
+def test_the_queue_limit_counts_what_was_queued_before(tmp_path: Path) -> None:
+    """A cap of 50 with one foreign message: the fill adds 49, then refusal."""
+    account = _Account(cap=CAP)
+    data = _record(tmp_path, account)
+    assert data['queue_limit'] == CAP
+    assert data['queue_limit_exact'] is True
+    assert account.queue == [OLD]
+    assert data['queue_after'] == 1
+
+
+def test_a_flood_gives_a_floor_not_a_limit(tmp_path: Path) -> None:
+    """A stop that is not 'too much' is 'at least N', and still cleaned up."""
+    account = _Account(flood_at=FLOOD_AT)
+    data = _record(tmp_path, account)
+    assert data['queue_limit'] == FLOOD_AT
+    assert data['queue_limit_exact'] is False
+    assert account.queue == [OLD]
+
+
+def test_the_fill_stops_at_the_cap_of_probes(tmp_path: Path) -> None:
+    """No refusal in sight: at most MAX_FILL probes, reported as a floor."""
+    account = _Account()
+    data = _record(tmp_path, account)
+    assert data['queue_limit'] == 1 + schedprobe.MAX_FILL
+    assert data['queue_limit_exact'] is False
+    assert account.queue == [OLD]
+
+
+def test_no_horizon_means_no_fill(tmp_path: Path) -> None:
+    """Without a known-safe date nothing is stacked; the limit is null."""
+    data = _record(tmp_path, _Account(refuse=userchat.TOO_MUCH))
+    assert data['queue_limit'] is None
+    assert data['queue_limit_exact'] is None
