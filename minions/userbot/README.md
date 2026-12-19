@@ -91,7 +91,7 @@ in the section of the engine that reads it.**
 |---------|---------------|
 | `persona` | one human: timezone, waking window, silent-day chance. Fanned into every engine at load, so you tune the person in one place |
 | `runtime` | the process: watchdog, liveness probe, flood-sleep threshold |
-| `engines` | one block per engine -- `aggregator` (the site's feed of approved posts: `feed_url`, `poll_sec`, `max_age_sec`), `reactions`, `stories`, `greeter`, `comod`, `users` |
+| `engines` | one block per engine -- `aggregator` (the site's feed of approved posts: `feed_url`, `poll_sec`, `max_age_sec`, `native_schedule`), `reactions`, `stories`, `greeter`, `comod`, `users` |
 | `post` | the grid of a channel post as the grid and link keepers read it: `rows`, `column_separator`, `short_link_domain` (below). The post's wording is the site's |
 | `emoji` | the unified premium-emoji catalog, each entry tagged with its `type` |
 | `texts` | what the operator sees: `/help`, the `/status` legend and glyphs, the words that suppress a sticker |
@@ -225,6 +225,24 @@ has not handled yet, oldest approval first, with `cover` as the photo
   off.
 - Whether a post went out, the site sees for itself in the channel; a post
   approved but missing there is shown to the approver on the site.
+- **Planned ahead, in Telegram's own queue** (site task 784, off until
+  `engines.aggregator.native_schedule` is `true`). A post the feed lists in
+  `scheduled` (approved, hour ahead; polls and posts with a first comment
+  stay with the site's clock) is queued in the channel with Telegram's
+  `schedule_date`, so the owner sees it in "Scheduled messages"
+  (`glue/nativesched.py`, decisions in `core/nativesched.py`). The same
+  `sitepost:` mark is written first, so the poster never sends it again
+  when its hour comes. A text or hour edited on the site is an
+  `edit_message`; a changed picture is a delete and a new queue entry; a
+  post withdrawn on the site is deleted unsent; a post whose hour has come
+  is never touched. What the owner changed or deleted by hand in Telegram
+  is not written over: it is reported as `drift` in `outbox/tg-scheduled.json`
+  (kind `tg-scheduled` on the site), together with the queue (`items`)
+  and the number of messages in it that are not ours (`foreign`). A refused
+  queueing (queue full, hour too far) leaves no mark: the site's clock
+  still publishes the post. Register: `native-scheduled.json` in the
+  poster's directory. Rollback: set the flag to `false` (queued posts stay
+  queued; delete them in Telegram) or revert the PR.
 
 The grid keeper ships `dry`: an approved post is not edited after it is
 out.
