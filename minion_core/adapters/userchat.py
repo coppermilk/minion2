@@ -431,6 +431,27 @@ class Account:
         rows = await self.history(chat, Slice(ids=msg_id))
         return rows[0] if rows else None
 
+    async def media_bytes(
+        self, chat: int | str, msg_id: int, *, preview: bool = False
+    ) -> bytes | None:
+        """Download a message's attachment into memory; None when it failed.
+
+        ``preview`` asks for the largest thumbnail instead of the file: one
+        frame of a video, without fetching the video. None too when the
+        message is gone, carries no media, or has no thumbnail -- the
+        caller cannot tell these apart and need not: nothing can be sent.
+        """
+        raw = await self._call(
+            READ, self.client.get_messages(chat, ids=msg_id)
+        )
+        if getattr(raw, 'media', None) is None:
+            return None
+        kwargs: dict[str, int] = {'thumb': -1} if preview else {}
+        data = await self._call(
+            READ, self.client.download_media(raw, file=bytes, **kwargs)
+        )
+        return data if isinstance(data, bytes) and data else None
+
     async def discussion_thread(
         self, channel: int, post_id: int
     ) -> tuple[int, int] | None:

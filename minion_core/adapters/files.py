@@ -14,6 +14,7 @@ placement note.
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import socket
@@ -393,6 +394,42 @@ def load_rgb(path: Path) -> Any:  # noqa: ANN401 -- opaque vendor handle
 
     with Image.open(path) as img:
         return img.convert('RGB')
+
+
+_JPEG_QUALITIES = (85, 75, 65, 55, 45, 35)
+"""Tried in order until the picture fits its byte target."""
+
+
+def shrink_jpeg(data: bytes, side: int, target: int) -> bytes | None:
+    """Return the image ``data`` as a JPEG at most ``side`` px a side.
+
+    The quality steps down until the result is at most ``target`` bytes;
+    when even the lowest does not get there, that smallest result is
+    returned and the caller decides. The picture is turned upright first
+    and saved without EXIF, so no place or camera data leaves with it;
+    transparency is laid on white. None when ``data`` is not an image
+    Pillow can read (untrusted bytes, validated explicitly -- BLUEPRINT 4).
+    """
+    from PIL import Image
+    from PIL import ImageOps
+
+    try:
+        with Image.open(io.BytesIO(data)) as opened:
+            upright = ImageOps.exif_transpose(opened)
+            rgba = upright.convert('RGBA')
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        return None
+    flat = Image.new('RGB', rgba.size, 'white')
+    flat.paste(rgba, mask=rgba.getchannel('A'))
+    flat.thumbnail((side, side))
+    packed = b''
+    for quality in _JPEG_QUALITIES:
+        out = io.BytesIO()
+        flat.save(out, 'JPEG', quality=quality, optimize=True)
+        packed = out.getvalue()
+        if len(packed) <= target:
+            break
+    return packed
 
 
 def valid_image(path: Path) -> bool:
