@@ -43,7 +43,9 @@ log = logging.getLogger('userbot')
 STATE_FILE = 'native-scheduled.json'
 OUTBOX_FILE = 'tg-scheduled.json'
 REPORT_VERSION = 1
-HEAD_CHARS = 80
+HEAD_CHARS = 60
+# The site keeps this many entries of a report (the common body limit).
+REPORT_MAX = 100
 # Dedup mark of a post the poster must not publish itself: the same mark
 # the poster writes before a send, so a queued post is never sent twice.
 MARK_PREFIX = 'sitepost:'
@@ -243,11 +245,13 @@ class NativeSchedule:
                     'at': datetime.fromtimestamp(t.at, UTC).isoformat(),
                     'head': t.text[:HEAD_CHARS],
                 }
-                for t in sorted(run.held.values(), key=lambda t: t.at)
+                for t in sorted(run.held.values(), key=lambda t: t.at)[
+                    :REPORT_MAX
+                ]
             ],
             'drift': [
                 {'key': d.key, 'kind': d.kind, 'detail': d.detail}
-                for d in drift
+                for d in drift[:REPORT_MAX]
             ],
             'foreign': sum(1 for q in queue if q.msg_id not in ours),
         }
