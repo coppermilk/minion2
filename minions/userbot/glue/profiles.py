@@ -149,6 +149,7 @@ class ServiceModes:
         bot.grid_task = asyncio.create_task(bot.grid.loop())
         bot.comments_task = asyncio.create_task(bot.comments.loop())
         bot.drafts_task = asyncio.create_task(bot.drafts.loop())
+        bot.draft_files_task = asyncio.create_task(bot.draft_files.loop())
         bot.history_task = asyncio.create_task(bot.history.loop())
         bot.probe_task = asyncio.create_task(bot.probe.autorun())
         bot.startup_task = asyncio.create_task(self._startup_backfill())
@@ -182,6 +183,7 @@ class ServiceModes:
             bot.grid_task,
             bot.comments_task,
             bot.drafts_task,
+            bot.draft_files_task,
             bot.history_task,
             bot.probe_task,
         ):
@@ -195,6 +197,7 @@ class ServiceModes:
         bot.grid_task = None
         bot.comments_task = None
         bot.drafts_task = None
+        bot.draft_files_task = None
         bot.history_task = None
         bot.probe_task = None
 

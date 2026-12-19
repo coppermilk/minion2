@@ -149,6 +149,37 @@ msg_id}`, the poster sends that message's media again with the site's text
 then to text. The account must see `@draft_tg`: an unreadable channel is a
 log line (`drafts: ...`) and no file.
 
+**The drafts' pictures (daetotyoma.com task 729).** The site's team must
+see what a draft shows, so `DraftFiles` (`glue/draftfiles.py` over
+`core/draftfiles.py`) hands the pictures of those same 30 messages to the
+site: a photo and an image sent as a file in full, a video or a circle as
+one frame (its largest Telegram thumbnail -- the video is not downloaded).
+Each is turned upright, shrunk to at most 1280 px a side and about 300 KB
+of JPEG without EXIF (`files.shrink_jpeg`, Pillow) and written to
+`outbox/tg-draft-files.json`: `{v: 1, msg_id, mime: "image/jpeg", name,
+content_base64}` -- one file per message, kind `tg-draft-files`. The site
+stores it in its files storage and shows `file_id` on the draft.
+
+The outbox holds one file per kind, so the pictures take turns: every two
+minutes the sender reads the site's public feed (`engines.aggregator`
+`feed_url`, `/post-approvals.json`), whose `draft_files` lists the message
+ids the site has a file for. The picture in the outbox stays there until
+its id is on that list; only then is the next one (the oldest unsent)
+written. A feed that cannot be read, or has no `draft_files` key, moves
+nothing: unknown is never taken for sent. A picture the site answers for
+but does not confirm within an hour steps aside for the others and comes
+round again an hour later; a failed download rests the same way. Only bytes
+that are no image, or a picture still over 400 KB, are skipped for good.
+What was offered and confirmed lives in `draft-files.json` in the state
+dir, so a restart sends nothing twice; a lost ledger is refilled from the
+site's list, and the site answers a repeated picture without storing a
+second file. An edited message is not sent again. nas-update must allow
+the kind its size (`OUTBOX_LIMITS['tg-draft-files'] = 600000` in its
+`report.py`); until then it skips the file and the picture simply waits.
+A voice note has no picture and no text here: this repo has nothing that
+transcribes speech, so `transcript` (which the site accepts in
+`tg-drafts`) is not written.
+
 **The site writes the post, the bot publishes it (`engines.aggregator`).**
 The post about a new video is composed on daetotyoma.com -- the announce
 phrase, the title, the short links of every network, the cover -- and
