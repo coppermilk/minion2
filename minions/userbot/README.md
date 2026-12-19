@@ -176,9 +176,25 @@ site's list, and the site answers a repeated picture without storing a
 second file. An edited message is not sent again. nas-update must allow
 the kind its size (`OUTBOX_LIMITS['tg-draft-files'] = 600000` in its
 `report.py`); until then it skips the file and the picture simply waits.
-A voice note has no picture and no text here: this repo has nothing that
-transcribes speech, so `transcript` (which the site accepts in
-`tg-drafts`) is not written.
+**The words of a voice draft (daetotyoma.com task 731).** A voice note or
+a circle reaches the site as "a voice note, 40 seconds", so the reader of
+the drafts also asks Telegram what was said: Telegram Premium's own
+speech-to-text (`Account.transcribe`, `messages.transcribeAudio`) --
+nothing is downloaded, nothing leaves Telegram, and the account must have
+Premium. The words go into `tg-drafts` as `transcript` next to the
+message's other facts; the site keeps up to 4096 characters. A read of the
+channel asks about at most two messages, the newest first, and a message
+is never asked about again once Telegram gave its final text -- what was
+heard lives in `draft-transcripts.json` in the state dir
+(`core/drafttranscripts.py`). While Telegram is still listening it answers
+with what it has so far: that text is taken when it comes twice the same.
+A request that fails (no Premium, Telegram busy, the message gone) is one
+try of six; after the sixth the message is left alone, with whatever
+partial text it had. The drafts never wait for the words: the file goes
+out without `transcript` and is written again when the words arrive. The
+kind's body limit is 64 000 characters, so when the transcripts would push
+the file over it, the oldest ones are left out -- every draft keeps its
+row.
 
 **The site writes the post, the bot publishes it (`engines.aggregator`).**
 The post about a new video is composed on daetotyoma.com -- the announce

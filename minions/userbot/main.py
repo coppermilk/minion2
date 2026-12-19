@@ -63,6 +63,9 @@ from minions.userbot.core.config import resolve_session_backup
 from minions.userbot.core.config import resolve_session_path
 from minions.userbot.core.config import resolve_state_dir
 from minions.userbot.core.draftfiles import LEDGER_FILE as DRAFT_FILES_LEDGER
+from minions.userbot.core.drafttranscripts import (
+    LEDGER_FILE as DRAFT_TRANSCRIPTS_LEDGER,
+)
 from minions.userbot.core.history import REQUEST_FILE
 from minions.userbot.core.runtime import configure_logging
 from minions.userbot.core.runtime import touch_health
@@ -446,7 +449,8 @@ class Userbot:
         # Draft reader: Tema's half-ready posts from the closed @draft_tg,
         # written to the outbox for the site. Read-only, like the counter.
         # Their pictures go one at a time (glue/draftfiles.py): the next
-        # one waits for the site's receipt in the poster's feed.
+        # one waits for the site's receipt in the poster's feed. The words
+        # of a voice note or a circle come from Telegram Premium.
         self.draft_files = DraftFiles(
             FileDeps(
                 account=self.account,
@@ -460,6 +464,7 @@ class Userbot:
                 account=self.account,
                 outbox=pdir / OUTBOX_DIR,
                 on_read=self.draft_files.see,
+                transcripts=pdir / DRAFT_TRANSCRIPTS_LEDGER,
             )
         )
         # History export: one read of the channel's past posts per request
