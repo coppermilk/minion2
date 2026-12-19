@@ -34,7 +34,7 @@ COMMAND = '/probe_schedule'
 PROBE_TEXT = 'schedule probe'
 OUTBOX_FILE = 'schedule-probe.json'
 MARKER_FILE = 'schedule-probe.done'
-PROBE_VERSION = '1'
+PROBE_VERSION = '2'
 """Bump to run the automatic probe once more after the next deploy."""
 
 
@@ -73,10 +73,12 @@ class ScheduleProbe:
             found = await schedprobe.find_horizon(
                 lambda days: self._accepts(days, placed)
             )
+            limit = await self._measure_limit(found, len(before), placed)
         finally:
             await self._clean(placed)
         lines = [
             schedprobe.horizon_line(found),
+            schedprobe.queue_limit_line(limit),
             f'queue before: {len(before)}',
         ]
         hints = await self._hints()
@@ -91,6 +93,7 @@ class ScheduleProbe:
                     hints.config,
                     self._made - len(placed),
                     queue_after,
+                    limit,
                 )
             )
         )
@@ -128,6 +131,32 @@ class ScheduleProbe:
         if got.outcome == userchat.SCHEDULED:
             return True
         return False if got.outcome == userchat.TOO_LATE else None
+
+    async def _measure_limit(
+        self, found: schedprobe.Horizon | None, queued: int, placed: list[int]
+    ) -> schedprobe.QueueLimit | None:
+        """Stack probes in Saved Messages until the queue is refused.
+
+        Skipped without a measured horizon (no known-safe date). Probes are
+        kept queued until the end -- the queue is what is being measured --
+        and ``run`` deletes them in its ``finally``. Pacing and FloodWait
+        are the account's write lane; a flood it will not wait out comes
+        back as a refusal other than too_much and ends the fill as a floor.
+        """
+        if found is None or found.accepted < 2:  # noqa: PLR2004 -- no safe date
+            return None
+        days = min(found.accepted, schedprobe.SAFE_DAYS)
+        start = datetime.now(UTC) + timedelta(days=days)
+
+        async def place(number: int) -> str:
+            when = start + timedelta(minutes=number)
+            got = await self.deps.account.place_scheduled(PROBE_TEXT, when)
+            if got.msg_id:
+                placed.append(got.msg_id)
+                self._made += 1
+            return got.outcome
+
+        return await schedprobe.find_queue_limit(place, queued)
 
     async def _clean(self, placed: list[int]) -> None:
         """Delete our probes still queued; keep the ones that failed to go."""
