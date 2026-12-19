@@ -62,6 +62,7 @@ from minions.userbot.core.config import read_json
 from minions.userbot.core.config import resolve_session_backup
 from minions.userbot.core.config import resolve_session_path
 from minions.userbot.core.config import resolve_state_dir
+from minions.userbot.core.draftfiles import LEDGER_FILE as DRAFT_FILES_LEDGER
 from minions.userbot.core.history import REQUEST_FILE
 from minions.userbot.core.runtime import configure_logging
 from minions.userbot.core.runtime import touch_health
@@ -82,6 +83,8 @@ from minions.userbot.glue.comments import CommentCounter
 from minions.userbot.glue.comments import CounterDeps
 from minions.userbot.glue.comod import Cabinet
 from minions.userbot.glue.comod import CabinetDeps
+from minions.userbot.glue.draftfiles import DraftFiles
+from minions.userbot.glue.draftfiles import FileDeps
 from minions.userbot.glue.drafts import DraftDeps
 from minions.userbot.glue.drafts import DraftReader
 from minions.userbot.glue.grid import JOURNAL_FILE as GRID_JOURNAL
@@ -161,6 +164,7 @@ class Userbot:
         self.grid_task: asyncio.Task[None] | None = None
         self.comments_task: asyncio.Task[None] | None = None
         self.drafts_task: asyncio.Task[None] | None = None
+        self.draft_files_task: asyncio.Task[None] | None = None
         self.history_task: asyncio.Task[None] | None = None
         self.probe_task: asyncio.Task[None] | None = None
         self.startup_task: asyncio.Task[None] | None = None
@@ -441,8 +445,22 @@ class Userbot:
         )
         # Draft reader: Tema's half-ready posts from the closed @draft_tg,
         # written to the outbox for the site. Read-only, like the counter.
+        # Their pictures go one at a time (glue/draftfiles.py): the next
+        # one waits for the site's receipt in the poster's feed.
+        self.draft_files = DraftFiles(
+            FileDeps(
+                account=self.account,
+                feed=read_feed(poster_params.feed_url),
+                outbox=pdir / OUTBOX_DIR,
+                ledger=pdir / DRAFT_FILES_LEDGER,
+            )
+        )
         self.drafts = DraftReader(
-            DraftDeps(account=self.account, outbox=pdir / OUTBOX_DIR)
+            DraftDeps(
+                account=self.account,
+                outbox=pdir / OUTBOX_DIR,
+                on_read=self.draft_files.see,
+            )
         )
         # History export: one read of the channel's past posts per request
         # file (task 741), written to the outbox. Read-only.
