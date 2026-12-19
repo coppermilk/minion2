@@ -180,6 +180,18 @@ class Msg:
 
 
 @dataclass(frozen=True)
+class Heard:
+    """What Telegram heard in a voice note or a circle.
+
+    ``pending`` means Telegram is still listening: ``text`` is what it has
+    so far and may grow.
+    """
+
+    text: str = ''
+    pending: bool = False
+
+
+@dataclass(frozen=True)
 class Story:
     """One active story of a peer."""
 
@@ -451,6 +463,28 @@ class Account:
             READ, self.client.download_media(raw, file=bytes, **kwargs)
         )
         return data if isinstance(data, bytes) and data else None
+
+    async def transcribe(self, chat: int | str, msg_id: int) -> Heard | None:
+        """Ask Telegram for the words of a voice note or a circle.
+
+        Telegram's own speech-to-text, a Premium feature: nothing is
+        downloaded and nothing leaves Telegram. None when the request
+        failed -- an account without Premium, a message that is gone or
+        carries no voice, Telegram being busy -- which the caller cannot
+        tell apart and need not: it asks again later, a few times.
+        """
+        from telethon.tl.functions.messages import TranscribeAudioRequest
+
+        got = await self._call(
+            READ,
+            self.client(TranscribeAudioRequest(peer=chat, msg_id=msg_id)),
+        )
+        if got is None:
+            return None
+        return Heard(
+            text=str(getattr(got, 'text', '') or ''),
+            pending=bool(getattr(got, 'pending', False)),
+        )
 
     async def discussion_thread(
         self, channel: int, post_id: int
