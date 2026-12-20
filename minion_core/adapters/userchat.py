@@ -540,6 +540,14 @@ class Account:
         )
         return _sent_id(sent)
 
+    async def send_dm(self, username: str, text: Text) -> int:
+        """Send a private message to ``@username``; 0 if it did not go."""
+        sent = await self._call(
+            WRITE,
+            self.client.send_message(username, text.body, link_preview=False),
+        )
+        return _sent_id(sent)
+
     async def send_photo(
         self, chat: int, photo: str | Path, text: Text
     ) -> int:

@@ -810,6 +810,7 @@ class _Account:
     sets: list[userchat.EmojiSet] | None = field(default_factory=list)
     edits: list[userchat.Relinked] = field(default_factory=list)
     sent: list[userchat.Text] = field(default_factory=list)
+    dms: list[tuple[str, str]] = field(default_factory=list)
 
     async def emoji_sets(self) -> list[userchat.EmojiSet] | None:
         """Return the installed custom-emoji sets (None: unreadable)."""
@@ -863,6 +864,12 @@ class _Account:
         self.sent.append(text)
         self.posts_by_id[900] = userchat.Linked(900, text.body, NOW, (), ())
         return 900
+
+    async def send_dm(self, username: str, text: userchat.Text) -> int:
+        """Record a private message."""
+        self.writes.append(('dm', 0))
+        self.dms.append((username, text.body))
+        return 901
 
     async def pin(self, chat: int, msg_id: int) -> bool:
         """Record a pin."""
@@ -1815,6 +1822,59 @@ def test_a_dry_run_pin_and_about_write_nothing(tmp_path: Path) -> None:
         tgedit.DRY_OK,
         tgedit.DRY_OK,
     ]
+
+
+def test_a_private_message_is_sent_once_and_journalled(tmp_path: Path) -> None:
+    """On: a dm goes to the @username as plain text, with a before-row."""
+    world = _world(
+        [{'post': 0, 'action': 'dm', 'old': '@venue_team', 'new': 'Hello!'}]
+    )
+    world[0].granted = frozenset()
+    editor, _ = _editor(tmp_path, world, 'on')
+    asyncio.run(editor.tick(NOW))
+    assert world[0].dms == [('@venue_team', 'Hello!')]
+    assert [(r['to'], r['text']) for r in _journal(tmp_path, 'dm')] == [
+        ('@venue_team', 'Hello!')
+    ]
+    asyncio.run(editor.tick(NOW))
+    assert world[0].dms == [('@venue_team', 'Hello!')]
+
+
+def test_a_dry_run_private_message_writes_nothing(tmp_path: Path) -> None:
+    """Dry: the message would go, nothing is sent."""
+    world = _world(
+        [{'post': 0, 'action': 'dm', 'old': '@venue_team', 'new': 'Hello!'}]
+    )
+    editor, _ = _editor(tmp_path, world, 'dry')
+    asyncio.run(editor.tick(NOW))
+    assert world[0].dms == []
+    assert [r['status'] for r in _journal(tmp_path, 'outcome')] == [
+        tgedit.DRY_OK
+    ]
+
+
+def test_a_private_message_needs_a_username_and_plain_text() -> None:
+    """A package whose dm has no @username or is too long is refused."""
+    ok = {'post': 0, 'action': 'dm', 'old': '@venue_team', 'new': 'Hi'}
+    assert tgedit.parse(_pkg([ok]))
+    for bad in (
+        {**ok, 'old': 'venue_team'},
+        {**ok, 'old': '@ab'},
+        {**ok, 'new': ''},
+        {**ok, 'post': 5},
+    ):
+        with pytest.raises(tgedit.PackageError):
+            tgedit.parse(_pkg([bad]))
+    edge = {**ok, 'new': 'x' * tgedit.DM_LIMIT}
+    assert tgedit.plan_dm(tgedit.parse(_pkg([edge])).items[0], GUARD) == ''
+    over = tgedit.Item(
+        0, tgedit.DM, '@venue_team', 'x' * (tgedit.DM_LIMIT + 1)
+    )
+    assert tgedit.plan_dm(over, GUARD) == tgedit.TOO_LONG
+    tagged = tgedit.Item(
+        0, tgedit.DM, '@venue_team', '<tg-emoji emoji-id="1">x</tg-emoji>'
+    )
+    assert tgedit.plan_dm(tagged, GUARD) == tgedit.MARKUP
 
 
 # ------------------------------------------------ dropping a premium emoji
