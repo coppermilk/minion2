@@ -92,16 +92,14 @@ class CommentCounter:
     async def write_texts(self, per_post: dict[str, int], now: float) -> bool:
         """Rewrite ``outbox/tg-comment-texts.json`` with the comments' text.
 
-        A post whose thread cannot be read keeps the last file as it is:
-        dropping its comments would tell the site they were deleted. The
-        file is left alone when only the time changed, so the relay sends
-        only real changes.
+        A post whose thread cannot be read keeps its comments from the last
+        file: dropping them would tell the site they were deleted, and one
+        bad thread must not freeze the other posts. The file is left alone
+        when only the time changed, so the relay sends only real changes.
         """
-        rows = await self._threads(per_post)
-        if rows is None:
-            return False
-        body = comments.text_body(rows, now)
         path = self.deps.outbox / comments.TEXTS_FILE
+        rows = await self._threads(per_post, _last_rows(path))
+        body = comments.text_body(rows, now)
         if path.exists() and _same(path, body):
             return False
         atomic_write(path, json.dumps(body, indent=1).encode())
@@ -109,34 +107,58 @@ class CommentCounter:
         return True
 
     async def _threads(
-        self, per_post: dict[str, int]
-    ) -> dict[int, list[dict[str, object]]] | None:
-        """Each commented post's comments, oldest first; None on a failure."""
+        self,
+        per_post: dict[str, int],
+        last: dict[int, list[dict[str, object]]],
+    ) -> dict[int, list[dict[str, object]]]:
+        """Each commented post's comments, oldest first.
+
+        An unreadable post takes its rows from ``last``, the previous file.
+        """
         rows: dict[int, list[dict[str, object]]] = {}
         for key, count in per_post.items():
             post = int(key)
-            thread = (
-                await self.deps.account.discussion_thread(
-                    self.deps.channel(), post
-                )
-                if count
-                else None
-            )
-            if count and thread is None:
-                log.warning('comments: thread of %d unreadable', post)
-                return None
-            if thread is None:
+            if not count:
                 continue
-            chat, root = thread
+            read = await self._thread(post)
+            if read is None:
+                log.warning('comments: thread of %d unreadable; kept', post)
+                if post in last:
+                    rows[post] = last[post]
+                continue
+            rows[post] = read
+        return rows
+
+    async def _thread(self, post: int) -> list[dict[str, object]] | None:
+        """One post's comments, or None when no root yields a thread.
+
+        An album post offers several roots and only one holds the thread, so
+        the first that reads non-empty wins.
+        """
+        channel = self.deps.channel()
+        for chat, root in await self.deps.account.discussion_roots(
+            channel, post
+        ):
             got = await self.deps.account.history(
                 chat, userchat.Slice(limit=THREAD_READ, under=root)
             )
-            if not got:
-                log.warning('comments: thread of %d read empty', post)
-                return None
-            mapped = [comments.entry(post, root, m) for m in reversed(got)]
-            rows[post] = [e for e in mapped if e]
-        return rows
+            if got:
+                mapped = [comments.entry(post, root, m) for m in reversed(got)]
+                return [e for e in mapped if e]
+        return None
+
+
+def _last_rows(path: Path) -> dict[int, list[dict[str, object]]]:
+    """Read the last file's comments by post; {} when it cannot be read."""
+    try:
+        items = json.loads(path.read_text())['comments']
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    rows: dict[int, list[dict[str, object]]] = {}
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict) and isinstance(item.get('post'), int):
+            rows.setdefault(item['post'], []).append(item)
+    return rows
 
 
 def _same(path: Path, body: dict[str, object]) -> bool:

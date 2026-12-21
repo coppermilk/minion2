@@ -67,10 +67,12 @@ def test_body_says_when_the_channel_takes_no_comments() -> None:
     assert comments.body({'1': 2}, NOW)['discussion'] is True
 
 
-def _counter(
+def _counter(  # noqa: PLR0913
     tmp_path: Path,
     rows: list[userchat.Msg],
     threads: dict[int, list[userchat.Msg]] | None = None,
+    *,
+    album: frozenset[int] = frozenset(),
 ) -> tuple[CommentCounter, list[userchat.Slice]]:
     asked: list[userchat.Slice] = []
 
@@ -81,14 +83,17 @@ def _counter(
         asked.append(piece)
         return rows
 
-    async def thread(channel: int, post: int) -> tuple[int, int] | None:
+    async def thread(channel: int, post: int) -> list[tuple[int, int]]:
         assert channel == CHANNEL
-        return (GROUP, post + ROOT) if post in threads_of else None
+        if post in album:
+            # An album: the first copy holds no thread, the second does.
+            return [(GROUP, post + ROOT - 1), (GROUP, post + ROOT)]
+        return [(GROUP, post + ROOT)] if post in threads_of else []
 
     threads = threads or {}
     threads_of = {under - ROOT for under in threads}
     deps = CounterDeps(
-        account=SimpleNamespace(history=history, discussion_thread=thread),  # type: ignore[arg-type]
+        account=SimpleNamespace(history=history, discussion_roots=thread),  # type: ignore[arg-type]
         channel=lambda: CHANNEL,
         outbox=tmp_path / 'outbox',
     )
@@ -197,7 +202,7 @@ def test_count_writes_the_comment_texts_without_authors(
     assert '777' not in path.read_text()
 
 
-def test_an_unreadable_thread_keeps_the_last_texts(tmp_path: Path) -> None:
+def test_an_unreadable_thread_keeps_its_last_texts(tmp_path: Path) -> None:
     """A thread that cannot be read must not look like deleted comments."""
     thread = [_comment(7, 'first')]
     good, _ = _counter(
@@ -209,6 +214,49 @@ def test_an_unreadable_thread_keeps_the_last_texts(tmp_path: Path) -> None:
     broken, _ = _counter(tmp_path, [userchat.Msg(id=1185, comments=1)], {})
     asyncio.run(broken.count(NOW + 60))
     assert path.read_text() == before
+
+
+def test_one_unreadable_thread_does_not_stop_the_other_posts(
+    tmp_path: Path,
+) -> None:
+    """1196 reads empty; 1185 is written and 1170 keeps its texts."""
+    old = [_comment(5, 'old')]
+    first, _ = _counter(
+        tmp_path, [userchat.Msg(id=1170, comments=1)], {1170 + ROOT: old}
+    )
+    asyncio.run(first.count(NOW))
+    posts = [
+        userchat.Msg(id=1196, comments=14),
+        userchat.Msg(id=1185, comments=1),
+        userchat.Msg(id=1170, comments=1),
+    ]
+    counter, _ = _counter(
+        tmp_path, posts, {1185 + ROOT: [_comment(7, 'fresh')]}
+    )
+    asyncio.run(counter.count(NOW + 60))
+    path = tmp_path / 'outbox' / comments.TEXTS_FILE
+    got = json.loads(path.read_text())['comments']
+    assert [(c['post'], c['text']) for c in got] == [
+        (1185, 'fresh'),
+        (1170, 'old'),
+    ]
+
+
+def test_an_album_post_reads_the_root_that_holds_the_thread(
+    tmp_path: Path,
+) -> None:
+    """Three pictures, several roots: the first with a thread wins."""
+    thread = [_comment(8, 'newer', 7), _comment(7, 'first')]
+    counter, _ = _counter(
+        tmp_path,
+        [userchat.Msg(id=1196, comments=2)],
+        {1196 + ROOT: thread},
+        album=frozenset({1196}),
+    )
+    asyncio.run(counter.count(NOW))
+    path = tmp_path / 'outbox' / comments.TEXTS_FILE
+    got = json.loads(path.read_text())['comments']
+    assert [c['text'] for c in got] == ['first', 'newer']
 
 
 def test_texts_are_not_rewritten_when_only_the_time_changed(

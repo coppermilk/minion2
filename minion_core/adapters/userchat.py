@@ -494,17 +494,31 @@ class Account:
         None when the post has comments turned off, or the channel has no
         linked group -- in which case there is nothing to watch.
         """
+        roots = await self.discussion_roots(channel, post_id)
+        return roots[0] if roots else None
+
+    async def discussion_roots(
+        self, channel: int, post_id: int
+    ) -> list[tuple[int, int]]:
+        """Every (discussion chat, message id) Telegram offers as the root.
+
+        An album post is copied into the discussion group once per picture
+        and the answer lists them all; only one of them carries the comments,
+        so a reader of the thread tries each in turn. [] when the post has
+        comments turned off, or the channel has no linked group.
+        """
         from telethon.tl.functions.messages import GetDiscussionMessageRequest
 
         got = await self._call(
             THREAD, self.client(GetDiscussionMessageRequest(channel, post_id))
         )
-        rows = getattr(got, 'messages', None) or []
-        if not rows:
-            return None
-        chat_id = int(getattr(rows[0], 'chat_id', 0) or 0)
-        root_id = int(getattr(rows[0], 'id', 0) or 0)
-        return (chat_id, root_id) if chat_id and root_id else None
+        roots: list[tuple[int, int]] = []
+        for row in getattr(got, 'messages', None) or []:
+            chat_id = int(getattr(row, 'chat_id', 0) or 0)
+            root_id = int(getattr(row, 'id', 0) or 0)
+            if chat_id and root_id:
+                roots.append((chat_id, root_id))
+        return roots
 
     async def admin_log(
         self, channel: int, after: int
