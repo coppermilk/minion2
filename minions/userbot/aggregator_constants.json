@@ -147,7 +147,7 @@
       "burst_gap_sec": 900
     },
     "greeter": {
-      "enabled": true,
+      "enabled": false,
       "channel": 0,
       "welcome": "привет! это автоответ - сам увижу и отвечу чуть позже 🐰\n\nпока можно:\n— мой канал с новыми скетчами → <a href=\"https://t.me/da_eto_tyoma\">telegram.daetotyoma.com</a>\n— для брендов и сотрудничества → <a href=\"https://go.daetotyoma.com/tg-collabs?s=tg-dm\">go.daetotyoma.com/tg-collabs?s=tg-dm</a>",
       "welcome_back": "",
