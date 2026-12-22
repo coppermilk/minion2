@@ -46,6 +46,7 @@ import time
 from dataclasses import dataclass
 from dataclasses import field
 from typing import TYPE_CHECKING
+from typing import Any
 
 from minion_core.pace import Gate
 from minion_core.pace import Lane
@@ -626,7 +627,7 @@ class Account:
             WRITE,
             self.client.send_file(
                 chat,
-                [getattr(frame, 'media', None) for frame in frames],
+                [_album_media(frame) for frame in frames],
                 caption=text.body,
                 **_album_kwargs(text),
             ),
@@ -1165,6 +1166,29 @@ def _caption_kwargs(text: Text) -> dict[str, object]:
     if text.html:
         return {'parse_mode': 'html'}
     return {'formatting_entities': entities(text.body, text.spans)}
+
+
+def _album_media(frame: object) -> object:
+    """Return a frame's media for ``send_file``, keeping its spoiler cover.
+
+    A frame the draft covered with a spoiler goes out as an explicit
+    InputMedia with ``spoiler=True``, so the cover does not depend on how
+    the pinned Telethon converts a received message's media. A frame with no
+    cover is handed over as it is.
+    """
+    media: Any = getattr(frame, 'media', None)
+    if not getattr(media, 'spoiler', False):
+        return media
+    from telethon import utils
+    from telethon.tl.types import InputMediaDocument
+    from telethon.tl.types import InputMediaPhoto
+
+    photo = getattr(media, 'photo', None)
+    if photo is not None:
+        return InputMediaPhoto(utils.get_input_photo(photo), spoiler=True)
+    return InputMediaDocument(
+        utils.get_input_document(media.document), spoiler=True
+    )
 
 
 def _album_kwargs(text: Text) -> dict[str, object]:

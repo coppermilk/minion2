@@ -716,6 +716,29 @@ def test_send_draft_sends_a_video_and_a_card_as_one_album() -> None:
     assert (chat, file) == (TARGET, ['video', 'card'])
 
 
+def test_send_draft_keeps_the_spoiler_of_one_frame_of_an_album() -> None:
+    """Frame 33 plain, frame 34 under a spoiler: only 34 goes out covered."""
+    plain = SimpleNamespace(photo='p33', spoiler=False)
+    covered = SimpleNamespace(photo='p34', spoiler=True)
+    client = _Draft({33: (55, plain), 34: (55, covered)})  # type: ignore[dict-item]
+    _send_draft(client, 33, userchat.Text('pick an envelope'))
+    [(_, [first, second], _)] = client.sent
+    assert first is plain, 'a frame with no cover is passed through as before'
+    assert second.spoiler is True
+    assert type(second).__name__ == 'InputMediaPhoto'
+
+
+def test_send_draft_keeps_the_spoiler_of_a_video_frame() -> None:
+    """A covered video or file goes out as InputMediaDocument(spoiler=True)."""
+    plain = SimpleNamespace(photo='p1', spoiler=False)
+    video = SimpleNamespace(photo=None, document='d2', spoiler=True)
+    client = _Draft({1: (9, plain), 2: (9, video)})  # type: ignore[dict-item]
+    _send_draft(client, 1, userchat.Text('x'))
+    [(_, [_, second], _)] = client.sent
+    assert type(second).__name__ == 'InputMediaDocument'
+    assert second.spoiler is True
+
+
 def test_send_draft_leaves_other_albums_and_loose_messages_out() -> None:
     """Frames of another album, text-only and deleted ids stay behind."""
     client = _Draft(
