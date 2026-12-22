@@ -453,5 +453,4 @@ def load_poster_params(settings: dict[str, object]) -> PosterParams:
         feed_url=codec.text(raw.get('feed_url')),
         poll_sec=codec.num(raw.get('poll_sec'), 300.0),
         max_age_sec=codec.num(raw.get('max_age_sec'), 259200.0),
-        native_schedule=raw.get('native_schedule') is True,
     )
