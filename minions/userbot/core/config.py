@@ -361,11 +361,19 @@ def resolve_session_backup() -> Path | None:
     The base is <DRIVE>/bots/aggregator/telethon, and only when the live
     session was redirected off Drive (LOCAL_STATE_DIR set) and a Drive dir
     exists; else there is nothing to mirror.
+
+    Nor when TELEGRAM_SESSION_FILE pins the live session to that very path
+    (the NAS compose file does): the backup would be the live file itself,
+    and copying it onto itself waits forever for a lock Telethon holds.
     """
     if local_state_dir() is None:
         return None
     drive = _drive_dir()
-    return drive / 'telethon' if drive is not None else None
+    if drive is None:
+        return None
+    backup = drive / 'telethon'
+    live = resolve_session_path()
+    return None if backup.resolve() == live.resolve() else backup
 
 
 def state_base() -> Path | None:
