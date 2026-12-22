@@ -242,8 +242,9 @@ services:
       <<: *minion-env
       TELEGRAM_SESSION_FILE: /data/bots/aggregator/telethon
       AGGREGATOR_STATE_DIR: /data/bots/aggregator
-      # Live state (userbot.db, telethon.session, heartbeat/log) writes to a
-      # named volume OFF the Cloud-Synced /data, so Google Drive is no longer
+      # Live state (userbot.db, heartbeat) writes to a named volume; the
+      # session does not: TELEGRAM_SESSION_FILE above pins it to /data, so it
+      # is live there and has no separate backup. The volume is OFF the Cloud-Synced /data, so Google Drive is no longer
       # re-uploaded on every commit; only the 4h snapshot touches /data
       # (AGGREGATOR_STATE_DIR is the backup target + cold-start restore
       # source). config.local_state_dir() reads this. It lives HERE, not in

@@ -268,10 +268,13 @@ class Userbot:
             return
         try:
             db.backup_to(bdir / state.DB_NAME)
-            for extra in where.glob('*.json'):
+        except (OSError, sqlite3.Error) as exc:
+            log.warning('backup: state mirror failed for %s: %r', where, exc)
+        for extra in where.glob('*.json'):
+            try:
                 shutil.copy2(extra, bdir / extra.name)
-        except (OSError, sqlite3.Error):
-            log.warning('backup: state mirror failed for %s', where)
+            except OSError as exc:
+                log.warning('backup: %s not mirrored: %r', extra, exc)
 
     def flush_state(self) -> None:
         """Commit any coalesced writes across every open profile DB."""
@@ -710,21 +713,19 @@ def _backup_sqlite(src: Path, dst: Path) -> None:
 
     Used for the telethon session, which telethon owns and writes live: a
     read-only connection plus the online backup API gives a consistent copy
-    without locking the writer. Any failure is logged and skipped.
+    without locking the writer. Any failure is logged and skipped, a lock
+    that never clears included (see ``state.snapshot``).
     """
     if not src.exists():
         return
     try:
-        dst.parent.mkdir(parents=True, exist_ok=True)
         source = sqlite3.connect(f'file:{src}?mode=ro', uri=True)
-        target = sqlite3.connect(str(dst))
         try:
-            source.backup(target)
+            state.snapshot(source, dst)
         finally:
             source.close()
-            target.close()
-    except (OSError, sqlite3.Error):
-        log.warning('backup: session mirror failed')
+    except (OSError, sqlite3.Error) as exc:
+        log.warning('backup: session mirror failed: %r', exc)
 
 
 def _restore_session(session_path: Path) -> None:

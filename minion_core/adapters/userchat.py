@@ -493,6 +493,10 @@ class Account:
 
         None when the post has comments turned off, or the channel has no
         linked group -- in which case there is nothing to watch.
+
+        An album comes back as every one of its copies, newest first, and
+        the thread hangs off the OLDEST: asking for the replies to any other
+        is refused with MsgIdInvalid. So the root is the smallest id.
         """
         from telethon.tl.functions.messages import GetDiscussionMessageRequest
 
@@ -502,8 +506,9 @@ class Account:
         rows = getattr(got, 'messages', None) or []
         if not rows:
             return None
-        chat_id = int(getattr(rows[0], 'chat_id', 0) or 0)
-        root_id = int(getattr(rows[0], 'id', 0) or 0)
+        root = min(rows, key=lambda row: int(getattr(row, 'id', 0) or 0))
+        chat_id = int(getattr(root, 'chat_id', 0) or 0)
+        root_id = int(getattr(root, 'id', 0) or 0)
         return (chat_id, root_id) if chat_id and root_id else None
 
     async def admin_log(

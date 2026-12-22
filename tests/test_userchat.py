@@ -369,3 +369,14 @@ def test_emoji_sets_is_none_when_any_read_fails() -> None:
     assert (
         asyncio.run(userchat.Account(_Sets({}), _gate()).emoji_sets()) is None
     )
+
+
+def test_an_albums_thread_hangs_off_its_oldest_copy() -> None:
+    """Telegram lists the copies newest first; only the oldest has replies."""
+    install_telethon_stub()
+    copies = [SimpleNamespace(id=n, chat_id=CHAT) for n in (903, 902, 901)]
+    found = SimpleNamespace(messages=copies)
+    client = _Sets({'GetDiscussionMessageRequest': found})
+    account = userchat.Account(client, _gate())
+    got = asyncio.run(account.discussion_thread(CHAT, POST))
+    assert got == (CHAT, 901)

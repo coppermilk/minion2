@@ -667,6 +667,57 @@ class _Conn(sqlite3.Connection):
         self._coalesce = on
 
 
+BACKUP_WAIT_SEC = 10.0
+"""How long a snapshot waits for a locked database before giving up."""
+
+
+def snapshot(source: sqlite3.Connection, dst: Path) -> None:
+    """Copy an open database to ``dst`` whole, or raise and leave it alone.
+
+    The copy is built beside ``dst`` and renamed over it, so a kill midway
+    never leaves a torn backup, and an old backup that is locked or damaged
+    cannot fail the new one. Journal files left by the old backup go first:
+    SQLite would otherwise replay them into the new file.
+
+    ``Connection.backup`` retries a locked database FOREVER, and it runs on
+    the event loop, so a lock held by another connection of this process
+    would never be released. Past ``BACKUP_WAIT_SEC`` it raises instead.
+    """
+    give_up = time.monotonic() + BACKUP_WAIT_SEC
+
+    def check(status: int, _remaining: int, _total: int) -> None:
+        busy = status in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
+        if busy and time.monotonic() > give_up:
+            msg = f'still locked after {BACKUP_WAIT_SEC:.0f}s'
+            raise sqlite3.OperationalError(msg)
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    part = dst.with_name(f'{dst.name}.part')
+    _drop(part)  # a kill during the last snapshot can leave one
+    try:
+        target = sqlite3.connect(str(part))
+        try:
+            source.backup(target, progress=check)
+        finally:
+            target.close()
+        _drop_journals(dst)
+        part.replace(dst)
+    finally:
+        _drop(part)
+
+
+def _drop(path: Path) -> None:
+    """Delete a database file and its journal siblings, if present."""
+    path.unlink(missing_ok=True)
+    _drop_journals(path)
+
+
+def _drop_journals(path: Path) -> None:
+    """Delete the journal siblings SQLite may have left beside ``path``."""
+    for suffix in JOURNAL_SIBLINGS:
+        path.with_name(path.name + suffix).unlink(missing_ok=True)
+
+
 def connect(path: Path | str) -> _Conn:
     """Open a state database, applying the schema and the journal mode.
 
@@ -1296,13 +1347,7 @@ class Database:
         database is mirrored to Google Drive.
         """
         self.conn.flush()
-        dest = Path(dst)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        target = sqlite3.connect(str(dest))
-        try:
-            self.conn.backup(target)
-        finally:
-            target.close()
+        snapshot(self.conn, Path(dst))
 
     def close(self) -> None:
         """Flush held commits, then release the database handle."""
