@@ -250,6 +250,18 @@ class Text:
     thread: int = 0
     html: bool = False
     preview: bool = False
+    # Queue the message in Telegram for this hour instead of sending it now.
+    schedule: datetime | None = None
+
+
+@dataclass(frozen=True)
+class Queued:
+    """One message of a chat's scheduled queue."""
+
+    msg_id: int
+    at: float  # the hour it goes out (epoch)
+    text: str
+    grouped_id: int = 0  # an album's number; 0 = a single message
 
 
 @dataclass(frozen=True)
@@ -891,17 +903,54 @@ class Account:
             return None
         return [int(raw.id) for raw in getattr(got, 'messages', None) or ()]
 
-    async def delete_scheduled(self, ids: list[int]) -> bool:
-        """Delete queued Saved Messages without sending them."""
+    async def delete_scheduled(
+        self, ids: list[int], chat: int | str = 'me'
+    ) -> bool:
+        """Delete queued messages (Saved Messages by default), unsent."""
         from telethon.tl.functions.messages import (
             DeleteScheduledMessagesRequest,
         )
 
-        peer = await self._call(READ, self.client.get_input_entity('me'))
+        peer = await self._call(READ, self.client.get_input_entity(chat))
         if peer is None:
             return False
         got = await self._call(
             WRITE, self.client(DeleteScheduledMessagesRequest(peer, ids))
+        )
+        return got is not None
+
+    async def queued(self, chat: int) -> list[Queued] | None:
+        """Return a chat's scheduled queue; None when it cannot be read."""
+        from telethon.tl.functions.messages import GetScheduledHistoryRequest
+
+        peer = await self._call(READ, self.client.get_input_entity(chat))
+        if peer is None:
+            return None
+        got = await self._call(
+            READ, self.client(GetScheduledHistoryRequest(peer, 0))
+        )
+        if got is None:
+            return None
+        return [
+            Queued(
+                int(raw.id),
+                epoch(getattr(raw, 'date', None)),
+                str(getattr(raw, 'message', '') or ''),
+                int(getattr(raw, 'grouped_id', 0) or 0),
+            )
+            for raw in getattr(got, 'messages', None) or ()
+        ]
+
+    async def edit_scheduled(self, chat: int, msg_id: int, text: Text) -> bool:
+        """Change a queued message's text and hour (``text.schedule``).
+
+        Its media stays; a different picture is a new message.
+        """
+        kwargs = _send_kwargs(text)
+        kwargs.pop('reply_to', None)
+        got = await self._call(
+            WRITE,
+            self.client.edit_message(chat, msg_id, text.body, **kwargs),
         )
         return got is not None
 
@@ -1144,6 +1193,13 @@ def _send_kwargs(text: Text) -> dict[str, object]:
         kwargs['formatting_entities'] = entities(text.body, text.spans)
     if text.reply_to:
         kwargs['reply_to'] = text.reply_to
+    return _scheduled(kwargs, text)
+
+
+def _scheduled(kwargs: dict[str, object], text: Text) -> dict[str, object]:
+    """Add the queue hour a Text carries, when it carries one."""
+    if text.schedule is not None:
+        kwargs['schedule'] = text.schedule
     return kwargs
 
 
@@ -1163,8 +1219,10 @@ def _named_bytes(data: bytes) -> io.BytesIO:
 def _caption_kwargs(text: Text) -> dict[str, object]:
     """Return the keyword arguments a Text implies for a photo caption."""
     if text.html:
-        return {'parse_mode': 'html'}
-    return {'formatting_entities': entities(text.body, text.spans)}
+        return _scheduled({'parse_mode': 'html'}, text)
+    return _scheduled(
+        {'formatting_entities': entities(text.body, text.spans)}, text
+    )
 
 
 def _album_kwargs(text: Text) -> dict[str, object]:
@@ -1176,13 +1234,13 @@ def _album_kwargs(text: Text) -> dict[str, object]:
     links survive in the caption.
     """
     if text.html:
-        return {'parse_mode': 'html'}
+        return _scheduled({'parse_mode': 'html'}, text)
     found = entities(text.body, text.spans)
 
     def keep(_: str) -> tuple[str, list[object]]:
         return text.body, found
 
-    return {'parse_mode': keep}
+    return _scheduled({'parse_mode': keep}, text)
 
 
 def _refusal(exc: Exception) -> str:
