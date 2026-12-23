@@ -339,11 +339,15 @@ def _log_catalog(
         )
 
 
-def read_feed(url: str) -> Callable[[], Awaitable[str]]:
-    """Return the reader of the feed at ``url``, off the event loop."""
+def read_feed(url: str, token: str = '') -> Callable[[], Awaitable[str]]:
+    """Return the reader of the feed at ``url``, off the event loop.
+
+    ``token`` -- the userbot's site role token, sent as a Bearer; without it
+    the read is anonymous, as before.
+    """
 
     async def read() -> str:
-        return await asyncio.to_thread(feeds.read, url)
+        return await asyncio.to_thread(feeds.read, url, token=token)
 
     return read
 
