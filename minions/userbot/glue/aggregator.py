@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from minions.userbot.core.siteposts import SitePoll
     from minions.userbot.core.siteposts import SitePost
     from minions.userbot.engines.premium_emoji import PremiumMessage
+    from minions.userbot.glue.nativesched import NativeSchedule
 
 log = logging.getLogger('userbot')
 
@@ -73,6 +74,8 @@ class SitePoster:
     posted: list[Posted] = field(default_factory=list)
     # When the feed is read next (epoch); 0 = at the first poll.
     next_poll: float = 0.0
+    # Telegram's own scheduler for the posts planned ahead; None = off.
+    native: NativeSchedule | None = None
 
     async def poll(self, now: float) -> None:
         """Read the feed when due and publish what is new in it.
@@ -83,15 +86,29 @@ class SitePoster:
         if not self.deps.params.feed_url or now < self.next_poll:
             return
         self.next_poll = now + self.deps.params.poll_sec
-        try:
-            posts = siteposts.parse_feed(await self.deps.feed())
-        except (feeds.FeedUnreachableError, ValueError) as exc:
-            log.warning('poster: feed skipped this tick: %s', exc)
+        read = await self._read()
+        if read is None:
             return
+        posts, planned = read
+        if self.native is not None:
+            await self.native.sync(planned, posts, now)
+        await self._publish_due(posts, now)
+
+    async def _publish_due(self, posts: list[SitePost], now: float) -> None:
+        """Publish each post not marked and not waiting for its hour."""
         for post in posts:
             if self.deps.store.marked(_mark(post)) or self._held(post, now):
                 continue
             await self._publish(post, now)
+
+    async def _read(self) -> tuple[list[SitePost], list[SitePost]] | None:
+        """Read the feed: the posts due now and those planned ahead."""
+        try:
+            raw = await self.deps.feed()
+            return siteposts.parse_feed(raw), siteposts.parse_scheduled(raw)
+        except (feeds.FeedUnreachableError, ValueError) as exc:
+            log.warning('poster: feed skipped this tick: %s', exc)
+            return None
 
     @staticmethod
     def _held(post: SitePost, now: float) -> bool:
@@ -225,7 +242,9 @@ class SitePoster:
         """
         posts: list[tuple[int, int]] = []
         for target in self.deps.targets():
-            post_id = await self._send_post(target, message, post)
+            post_id = await self.send_post(
+                target, userchat.Text(message.text, message.spans), post
+            )
             if post_id:
                 posts.append((target, post_id))
             else:
@@ -258,17 +277,17 @@ class SitePoster:
                 log.warning('poll to %s did not go out', target)
         return posts
 
-    async def _send_post(
-        self, target: int, message: PremiumMessage, post: SitePost
+    async def send_post(
+        self, target: int, text: userchat.Text, post: SitePost
     ) -> int:
         """Send one post as its draft's media, cover or text; 0 if none landed.
 
         The draft's media is sent first when the post names one (the whole
         album when the draft is part of one); a draft
         that cannot be sent falls back to the cover, then to text, so an
-        approved post is never lost over its picture.
+        approved post is never lost over its picture. A ``text`` that
+        carries ``schedule`` queues the post in Telegram for that hour.
         """
-        text = userchat.Text(message.text, message.spans)
         cover = post.cover
         if post.draft_msg:
             post_id = await self.deps.account.send_draft(

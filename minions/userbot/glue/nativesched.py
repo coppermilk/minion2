@@ -1,0 +1,285 @@
+# Copyright (C) 2026 Artem Herych. All rights reserved.
+# Proprietary -- no use without the author's prior approval.
+"""Queue the site's planned posts in Telegram's own scheduled messages.
+
+A collaborator of the poster (``glue/aggregator.py``): it is called with
+each fresh feed and acts on what ``core/nativesched.py`` decides. It owns
+two files -- the register of what it queued (state) and the report for
+the site (outbox ``tg-scheduled.json``) -- and nothing else.
+
+Off by default (``native_schedule`` in the aggregator settings): nothing
+is read from or written to Telegram until the owner says yes.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import asdict
+from dataclasses import dataclass
+from dataclasses import field
+from dataclasses import replace
+from datetime import UTC
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+from minion_core.adapters import userchat
+from minion_core.kernel import atomic_write
+from minions.userbot.core import nativesched
+from minions.userbot.core import siteposts
+from minions.userbot.core.nativesched import Tracked
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from minions.userbot.core import state
+    from minions.userbot.core.siteposts import SitePost
+    from minions.userbot.engines.premium_emoji import PremiumMessage
+
+log = logging.getLogger('userbot')
+
+STATE_FILE = 'native-scheduled.json'
+OUTBOX_FILE = 'tg-scheduled.json'
+REPORT_VERSION = 1
+HEAD_CHARS = 60
+# The site keeps this many entries of a report (the common body limit).
+REPORT_MAX = 100
+# Dedup mark of a post the poster must not publish itself: the same mark
+# the poster writes before a send, so a queued post is never sent twice.
+MARK_PREFIX = 'sitepost:'
+
+
+@dataclass(frozen=True)
+class NativeDeps:
+    """Everything the native scheduler may reach; nothing else is in scope."""
+
+    account: userchat.Account
+    store: state.StateStore  # the poster's: the dedup marks live there
+    targets: Callable[[], tuple[int, ...]]
+    send: Callable[[int, userchat.Text, SitePost], Awaitable[int]]
+    state_file: Path
+    enabled: bool = False
+    outbox: Path | None = None  # outbox/ of the profile; None writes no file
+
+
+@dataclass
+class NativeSchedule:
+    """Keep Telegram's scheduled queue equal to the site's plan."""
+
+    deps: NativeDeps
+    # key -> the media digest the last refused placement had
+    _failed: dict[str, str] = field(default_factory=dict)
+
+    async def sync(
+        self, scheduled: list[SitePost], due: list[SitePost], now: float
+    ) -> None:
+        """Bring the channel's queue in line with the feed, once."""
+        targets = self.deps.targets()
+        if not self.deps.enabled or len(targets) != 1:
+            return  # off, or more than one channel: ids would need a home
+        queue = await self.deps.account.queued(targets[0])
+        if queue is None:
+            log.warning('native schedule: queue unreadable; nothing changed')
+            return
+        run = _Run(targets[0], self._load(), _messages(scheduled))
+        decided = nativesched.plan(
+            nativesched.Inputs(
+                [p for p in scheduled if p.key in run.messages],
+                due,
+                run.held,
+                {
+                    q.msg_id: nativesched.Queued(q.msg_id, q.at, q.text)
+                    for q in queue
+                },
+                {k: m.text for k, m in run.messages.items()},
+                now,
+            )
+        )
+        await self._apply(decided, run)
+        self._save(run.held)
+        await self._report(run, decided.drift, now)
+
+    async def _apply(self, decided: nativesched.Plan, run: _Run) -> None:
+        """Do what the plan says: forget, delete, replace, edit, place."""
+        for gone in decided.forget:
+            run.held.pop(gone.key, None)
+        wanted = [*decided.place, *await self._remove(decided, run)]
+        await self._edits(decided, run)
+        for post in wanted:
+            placed = await self._place(post, run)
+            if placed is not None:
+                run.held[post.key] = placed
+
+    async def _edits(self, decided: nativesched.Plan, run: _Run) -> None:
+        """Edit the queued messages whose text or hour changed."""
+        for post, old in decided.edit:
+            changed = await self._edit(post, old, run)
+            if changed is not None:
+                run.held[post.key] = changed
+
+    async def _remove(
+        self, decided: nativesched.Plan, run: _Run
+    ) -> list[SitePost]:
+        """Delete what left the plan; return the posts to queue anew."""
+        for old in decided.delete:
+            if await self._delete(old):
+                run.held.pop(old.key, None)
+        again = []
+        for post, old in decided.replace:
+            if await self._delete(old):
+                run.held.pop(old.key, None)
+                again.append(post)
+        return again
+
+    async def _place(self, post: SitePost, run: _Run) -> Tracked | None:
+        """Queue one post; the mark is written first, as for a live send."""
+        digest = nativesched.media_digest(post)
+        if self._failed.get(post.key) == digest:
+            return None  # refused before and nothing changed: not again
+        mark = f'{MARK_PREFIX}{post.key}:'
+        store = self.deps.store
+        if store.marked(mark):
+            return None  # the poster has already handled this post
+        when = datetime.fromtimestamp(post.publish_at or 0.0, UTC)
+        message = run.messages[post.key]
+        text = userchat.Text(message.text, message.spans, schedule=when)
+        store.mark(mark)
+        store.flush()
+        first = await self.deps.send(run.target, text, post)
+        if not first:
+            store.drop_marks(mark)
+            self._failed[post.key] = digest
+            log.warning('native schedule: %s was not queued', post.key)
+            return None
+        ids = await self._frames(run.target, first)
+        log.info('native schedule: %s queued for %s', post.key, when)
+        return Tracked(
+            post.key,
+            run.target,
+            ids,
+            post.publish_at or 0.0,
+            message.text,
+            digest,
+        )
+
+    async def _frames(self, target: int, first: int) -> tuple[int, ...]:
+        """Return the ids of everything the send queued (an album's frames)."""
+        queue = await self.deps.account.queued(target) or []
+        group = next((q.grouped_id for q in queue if q.msg_id == first), 0)
+        if not group:
+            return (first,)
+        return tuple(sorted(q.msg_id for q in queue if q.grouped_id == group))
+
+    async def _edit(
+        self, post: SitePost, old: Tracked, run: _Run
+    ) -> Tracked | None:
+        """Change a queued message's text and hour; None when it failed."""
+        when = datetime.fromtimestamp(post.publish_at or 0.0, UTC)
+        message = run.messages[post.key]
+        text = userchat.Text(message.text, message.spans, schedule=when)
+        if not await self.deps.account.edit_scheduled(
+            run.target, old.ids[0], text
+        ):
+            log.warning('native schedule: %s was not edited', post.key)
+            return None
+        log.info('native schedule: %s edited, now %s', post.key, when)
+        return replace(old, at=post.publish_at or 0.0, text=message.text)
+
+    async def _delete(self, old: Tracked) -> bool:
+        """Take a queued post back out of Telegram, unsent; free its mark."""
+        if not await self.deps.account.delete_scheduled(
+            list(old.ids), old.target
+        ):
+            log.warning('native schedule: %s was not deleted', old.key)
+            return False
+        self.deps.store.drop_marks(f'{MARK_PREFIX}{old.key}:')
+        log.info('native schedule: %s taken out of the queue', old.key)
+        return True
+
+    def _load(self) -> dict[str, Tracked]:
+        """Read the register; an unreadable file is an empty one, logged."""
+        try:
+            raw = json.loads(self.deps.state_file.read_text('utf-8'))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            log.exception('native schedule: register unreadable')
+            return {}
+        return {
+            k: Tracked(
+                k,
+                int(v['target']),
+                tuple(int(i) for i in v['ids']),
+                float(v['at']),
+                str(v['text']),
+                str(v['media']),
+            )
+            for k, v in raw.items()
+        }
+
+    def _save(self, held: dict[str, Tracked]) -> None:
+        """Write the register whole."""
+        body = {k: asdict(v) for k, v in held.items()}
+        atomic_write(
+            self.deps.state_file,
+            json.dumps(body, ensure_ascii=False, sort_keys=True).encode(),
+        )
+
+    async def _report(
+        self, run: _Run, drift: list[nativesched.Drift], now: float
+    ) -> None:
+        """Hand the site what stands in the queue and where it differs."""
+        if self.deps.outbox is None:
+            return
+        queue = await self.deps.account.queued(run.target) or []
+        ours = {i for t in run.held.values() for i in t.ids}
+        body = {
+            'v': REPORT_VERSION,
+            'generated_at': datetime.fromtimestamp(now, UTC).isoformat(),
+            'items': [
+                {
+                    'key': t.key,
+                    'msg_id': t.ids[0],
+                    'at': datetime.fromtimestamp(t.at, UTC).isoformat(),
+                    'head': t.text[:HEAD_CHARS],
+                }
+                for t in sorted(run.held.values(), key=lambda t: t.at)[
+                    :REPORT_MAX
+                ]
+            ],
+            'drift': [
+                {'key': d.key, 'kind': d.kind, 'detail': d.detail}
+                for d in drift[:REPORT_MAX]
+            ],
+            'foreign': sum(1 for q in queue if q.msg_id not in ours),
+        }
+        atomic_write(
+            self.deps.outbox / OUTBOX_FILE,
+            json.dumps(body, ensure_ascii=False, sort_keys=True).encode(),
+        )
+
+
+@dataclass
+class _Run:
+    """One pass: the channel, what is queued, what the feed would send."""
+
+    target: int
+    held: dict[str, Tracked]
+    messages: dict[str, PremiumMessage]
+
+
+def _messages(posts: list[SitePost]) -> dict[str, PremiumMessage]:
+    """Return the readable message of every native-able post by key."""
+    out: dict[str, PremiumMessage] = {}
+    for post in posts:
+        if not post.nativable:
+            continue
+        try:
+            out[post.key] = siteposts.message_of(post.markup)
+        except ValueError as exc:
+            log.warning(
+                'native schedule: %s: %s; left to the site', post.key, exc
+            )
+    return out

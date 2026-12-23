@@ -100,6 +100,9 @@ from minions.userbot.glue.links import STATE_FILE as LINKS_FILE
 from minions.userbot.glue.links import LinkDeps
 from minions.userbot.glue.links import LinkKeeper
 from minions.userbot.glue.links import load_link_params
+from minions.userbot.glue.nativesched import STATE_FILE as NATIVE_STATE
+from minions.userbot.glue.nativesched import NativeDeps
+from minions.userbot.glue.nativesched import NativeSchedule
 from minions.userbot.glue.profiles import ServiceModes
 from minions.userbot.glue.reactions import CommentDeps
 from minions.userbot.glue.reactions import CommentWatch
@@ -395,6 +398,19 @@ class Userbot:
                 feed=read_feed(poster_params.feed_url),
                 params=poster_params,
                 mode=self.mode,
+            )
+        )
+        # The posts planned ahead wait in Telegram's own scheduled messages
+        # (site task 784); off until ``native_schedule`` is true.
+        self.aggregator.native = NativeSchedule(
+            NativeDeps(
+                account=self.account,
+                store=self.aggregator.deps.store,
+                targets=self.live_targets,
+                send=self.aggregator.send_post,
+                state_file=pdir / NATIVE_STATE,
+                enabled=poster_params.native_schedule,
+                outbox=pdir / OUTBOX_DIR,
             )
         )
         # Link keeper: rewrites raw video links in the profile's channel to

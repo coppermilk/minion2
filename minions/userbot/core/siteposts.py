@@ -63,6 +63,9 @@ class PosterParams:
     # An approval older than this is never published: a bot that lost its
     # memory must not replay the feed's whole history into the channel.
     max_age_sec: float = 259200.0
+    # Put a post that is approved for a later hour into Telegram's own
+    # scheduled messages (site task 784). Off until the owner says yes.
+    native_schedule: bool = False
 
 
 @dataclass(frozen=True)
@@ -100,6 +103,21 @@ class SitePost:
     # post is held back, since its hour is unknown.
     publish_at_unreadable: bool = False
 
+    @property
+    def nativable(self) -> bool:
+        """Whether Telegram's own scheduler may hold this post.
+
+        Not a poll, and not a post with a first comment: the comment is
+        sent by this bot after the post, which a message queued inside
+        Telegram cannot trigger. Those stay with the site's schedule.
+        """
+        return (
+            self.poll is None
+            and not self.comment
+            and not self.comment_draft_msg
+            and self.publish_at is not None
+        )
+
 
 def parse_feed(raw: str) -> list[SitePost]:
     """Read ``/post-approvals.json``, oldest approval first.
@@ -107,11 +125,25 @@ def parse_feed(raw: str) -> list[SitePost]:
     ValueError when the document is not that feed. An item without a key
     or a text is skipped: one broken item must not hold back the rest.
     """
+    return _read(raw, 'posts')
+
+
+def parse_scheduled(raw: str) -> list[SitePost]:
+    """Read the feed's ``scheduled`` list: approved, hour still ahead.
+
+    Same items as ``posts``. A feed without the key (an older site) has
+    none, which is not an error.
+    """
+    return _read(raw, 'scheduled')
+
+
+def _read(raw: str, field: str) -> list[SitePost]:
+    """Return the items of one list of the feed, oldest approval first."""
     data = json.loads(raw)
     if not isinstance(data, dict) or data.get('version') != FEED_VERSION:
         msg = f'not a post-approvals feed (version {FEED_VERSION})'
         raise ValueError(msg)
-    items = data.get('posts')
+    items = data.get(field)
     posts = [
         post
         for item in (items if isinstance(items, list) else [])
