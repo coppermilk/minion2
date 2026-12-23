@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 from typing import Any
 
 from minion_core.adapters import userchat
+from minions.userbot.core import config
 from minions.userbot.core import nativesched
 from minions.userbot.core import siteposts
 from minions.userbot.core.siteposts import PosterParams
@@ -188,6 +189,25 @@ def test_the_switch_off_touches_nothing(tmp_path: Path) -> None:
     rig.tick(_feed([], [_item()]))
     assert rig.account.calls == []
     assert not (tmp_path / glue.OUTBOX_FILE).exists()
+
+
+def _settings(**aggregator_block: object) -> dict[str, object]:
+    return {'engines': {'aggregator': aggregator_block}}
+
+
+def test_the_switch_is_off_unless_the_setting_is_exactly_true() -> None:
+    """A missing, null or string setting never turns native queueing on."""
+    for block in ({}, {'native_schedule': None}, {'native_schedule': 'true'}):
+        params = config.load_poster_params(_settings(**block))
+        assert params.native_schedule is False
+    on = config.load_poster_params(_settings(native_schedule=True))
+    assert on.native_schedule is True
+
+
+def test_the_shipped_constants_keep_the_switch_off() -> None:
+    """Native queueing ships off: only the owner turns it on, per profile."""
+    shipped = config.read_json(config.CONSTANTS_PATH)
+    assert config.load_poster_params(shipped).native_schedule is False
 
 
 def test_an_edited_text_and_hour_edit_the_queued_message(
