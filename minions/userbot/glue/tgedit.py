@@ -543,6 +543,7 @@ class ChannelEditor:
             plan.emoji,
             links=plan.links,
             drop=plan.drop,
+            italic=plan.italic,
         )
         return await self.deps.account.relink(chat, post, edit)
 

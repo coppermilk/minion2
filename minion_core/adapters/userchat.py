@@ -316,6 +316,9 @@ class Relinked:
     units of ``text``; each becomes a text-url entity."""
     drop: frozenset[int] = frozenset()
     """Indexes of the post's own entities left out of the edited post."""
+    italic: tuple[tuple[int, int], ...] = ()
+    """Italic the edit puts on words: ``(offset, length)``, UTF-16 units of
+    ``text``; each becomes an italic entity."""
 
 
 @dataclass(frozen=True)
@@ -1515,11 +1518,13 @@ def _reentities(post: Linked, edit: Relinked) -> list[object]:
         if index not in edit.drop
     ]
     out += [_clone(post.raw[i], (o, n), url) for i, o, n, url in edit.clones]
-    if not edit.emoji and not edit.links:
+    if not edit.emoji and not edit.links and not edit.italic:
         return sorted(out, key=lambda one: int(getattr(one, 'offset', 0)))
     from telethon.tl.types import MessageEntityCustomEmoji
+    from telethon.tl.types import MessageEntityItalic
     from telethon.tl.types import MessageEntityTextUrl
 
+    out += [MessageEntityItalic(offset=o, length=n) for o, n in edit.italic]
     out += [
         MessageEntityCustomEmoji(
             offset=offset, length=length, document_id=int(ident)
