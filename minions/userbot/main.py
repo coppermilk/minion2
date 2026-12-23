@@ -68,6 +68,7 @@ from minions.userbot.core.drafttranscripts import (
 )
 from minions.userbot.core.history import REQUEST_FILE
 from minions.userbot.core.runtime import configure_logging
+from minions.userbot.core.runtime import memory_report
 from minions.userbot.core.runtime import touch_health
 from minions.userbot.core.runtime import watchdog
 from minions.userbot.core.state import Database
@@ -808,7 +809,9 @@ async def main() -> None:
     if password:
         start_kwargs['password'] = password
     log.info('Session store: %s.session', session_path)
+    log.info('Start memory before login: %s', memory_report())
     await client.start(**start_kwargs)
+    log.info('Start memory after login: %s', memory_report())
     # Hydrate the active profile (live or test) and start its loops. The
     # reaction
     # startup inside can fail without stopping the bot from listening.
@@ -819,6 +822,7 @@ async def main() -> None:
         bot.mode,
         ','.join(str(t) for t in bot.live_targets()),
     )
+    log.info('Start memory when listening: %s', memory_report())
     status_task = asyncio.create_task(bot.status_loop())
     # Gentle-to-Drive mirror: only when LOCAL_STATE_DIR redirected live state
     # off the synced folder. Otherwise live already IS the shared dir and

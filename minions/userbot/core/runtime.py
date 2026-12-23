@@ -13,13 +13,13 @@ import logging
 import os
 import sys
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from minions.userbot.core import config
 
 if TYPE_CHECKING:
     import asyncio
-    from pathlib import Path
 
 log = logging.getLogger('userbot')
 
@@ -68,6 +68,37 @@ def touch_health() -> None:
         log.warning('watchdog: could not write the heartbeat file')
 
 
+def _proc_value(path: str, key: str | None = None) -> str | None:
+    """Return a proc/cgroup value: first line, or the field named ``key``."""
+    try:
+        with Path(path).open(encoding='ascii') as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return None
+    if key is None:
+        return lines[0].strip() if lines else None
+    for line in lines:
+        name, _, value = line.partition(':' if key.endswith(':') else ' ')
+        if name + (':' if key.endswith(':') else '') == key:
+            return value.strip()
+    return None
+
+
+def memory_report() -> str:
+    """Describe this process's memory against the container limit, for logs.
+
+    Exit 137 is SIGKILL: the kernel OOM killer and a hard stop look the same
+    from outside. Logging RSS next to the cgroup limit, peak and OOM-kill
+    count at each start stage lets the next deploy leave the proof in the
+    container log (version_history) without ``docker inspect``.
+    """
+    rss = _proc_value('/proc/self/status', 'VmRSS:')
+    limit = _proc_value('/sys/fs/cgroup/memory.max')
+    peak = _proc_value('/sys/fs/cgroup/memory.peak')
+    oom = _proc_value('/sys/fs/cgroup/memory.events', 'oom_kill')
+    return f'rss={rss} cgroup_limit={limit} cgroup_peak={peak} oom_kill={oom}'
+
+
 def watchdog(timeout: float) -> None:
     """Daemon thread: exit the process if the heartbeat goes stale (a hang).
 
@@ -95,6 +126,7 @@ def watchdog(timeout: float) -> None:
                 age,
                 timeout,
             )
+            log.error('watchdog: memory at exit: %s', memory_report())
             os._exit(1)  # deliberate hard exit so restart: always recreates us
 
 

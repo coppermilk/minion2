@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from minions.userbot.core import runtime
 from minions.userbot.core.render import Glyphs
 from minions.userbot.core.runtime import fmt_span
 
@@ -53,3 +54,10 @@ def test_the_unit_is_a_key_not_a_letter() -> None:
     assert plain.span(2 * _HOUR) == '2h'  # no entry: the ASCII key stands
     assert russian.span(2 * _HOUR) == '2ch'
     assert russian.span(3 * _DAY) == '3d'
+
+
+def test_memory_report_names_rss_limit_peak_and_oom_kills() -> None:
+    """The exit-137 proof fields are always present, even if unreadable."""
+    report = runtime.memory_report()
+    for key in ('rss=', 'cgroup_limit=', 'cgroup_peak=', 'oom_kill='):
+        assert key in report
