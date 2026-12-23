@@ -204,10 +204,10 @@ def test_the_switch_is_off_unless_the_setting_is_exactly_true() -> None:
     assert on.native_schedule is True
 
 
-def test_the_shipped_constants_keep_the_switch_off() -> None:
-    """Native queueing ships off: only the owner turns it on, per profile."""
+def test_the_shipped_constants_turn_the_switch_on() -> None:
+    """The owner turned native queueing on (site task 784, 23.12.2026)."""
     shipped = config.read_json(config.CONSTANTS_PATH)
-    assert config.load_poster_params(shipped).native_schedule is False
+    assert config.load_poster_params(shipped).native_schedule is True
 
 
 def test_an_edited_text_and_hour_edit_the_queued_message(
