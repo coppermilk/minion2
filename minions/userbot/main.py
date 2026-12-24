@@ -396,7 +396,7 @@ class Userbot:
                 store=self._store('aggregator', pdir),
                 targets=self.live_targets,
                 on_posted=self.comment_watch.on_posted,
-                feed=read_feed(poster_params.feed_url),
+                feed=read_feed(poster_params.feed_url, site_token()),
                 params=poster_params,
                 mode=self.mode,
             )
@@ -474,7 +474,7 @@ class Userbot:
         self.draft_files = DraftFiles(
             FileDeps(
                 account=self.account,
-                feed=read_feed(poster_params.feed_url),
+                feed=read_feed(poster_params.feed_url, site_token()),
                 outbox=pdir / OUTBOX_DIR,
                 ledger=pdir / DRAFT_FILES_LEDGER,
             )
@@ -714,6 +714,14 @@ class Userbot:
             log.warning('watchdog: liveness probe failed; heartbeat stale')
             return
         touch_health()
+
+
+def site_token() -> str:
+    """Return the userbot's site role token ('' when unset: anonymous reads).
+
+    Read when the poster is built, after ``load_env``.
+    """
+    return os.environ.get('SITE_BOARD_TOKEN', '').strip()
 
 
 def _login(session: Path, api_id: str, api_hash: str) -> userchat.Login:

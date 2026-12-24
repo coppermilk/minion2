@@ -1384,6 +1384,18 @@ def test_the_feed_door_says_who_it_is_and_reads_utf8(
     assert calls[0]['timeout'] == feeds.TIMEOUT_SEC
 
 
+def test_the_feed_door_sends_a_token_only_when_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The plan ahead is for the userbot's role: no token, no header."""
+    calls = _serve(monkeypatch, _Resp(_Raw(b'{}')))
+    feeds.read('https://site/post-approvals.json')
+    feeds.read('https://site/post-approvals.json', token='dt_abc')
+    anon, signed = (cast('dict[str, str]', c['headers']) for c in calls)
+    assert 'Authorization' not in anon
+    assert signed['Authorization'] == 'Bearer dt_abc'
+
+
 @pytest.mark.parametrize(
     ('resp', 'says'),
     [
