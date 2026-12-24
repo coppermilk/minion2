@@ -51,7 +51,9 @@ from typing import Any
 from minion_core.pace import Gate
 from minion_core.pace import Lane
 from minion_core.pace import Pace
+from minion_core.richtext import BOLD
 from minion_core.richtext import EMOJI
+from minion_core.richtext import ITALIC
 from minion_core.richtext import LINK
 from minion_core.richtext import UNDERLINE
 from minion_core.richtext import Span
@@ -1188,10 +1190,13 @@ def entities(text: str, spans: Sequence[Span]) -> list[object]:
     message whose colored glyph sits on the wrong letter -- so the
     arithmetic lives here once, under a test that pins the offsets.
     """
+    from telethon.tl.types import MessageEntityBold
     from telethon.tl.types import MessageEntityCustomEmoji
+    from telethon.tl.types import MessageEntityItalic
     from telethon.tl.types import MessageEntityTextUrl
     from telethon.tl.types import MessageEntityUnderline
 
+    styles = {ITALIC: MessageEntityItalic, BOLD: MessageEntityBold}
     out: list[object] = []
     for span in spans:
         at = _units(text[: span.at])
@@ -1206,6 +1211,8 @@ def entities(text: str, spans: Sequence[Span]) -> list[object]:
             out.append(
                 MessageEntityTextUrl(offset=at, length=size, url=span.ref)
             )
+        elif span.kind in styles:
+            out.append(styles[span.kind](offset=at, length=size))
         else:
             out.append(MessageEntityUnderline(offset=at, length=size))
     return out

@@ -12,12 +12,14 @@ a new video -- the announce phrase, the title, the short links, the cover
 each one once, exactly as written: it composes nothing, picks nothing and
 sends nothing back to the site.
 
-The text carries two tags and nothing else:
+The text carries four tags and nothing else:
 
 * ``<tg-emoji emoji-id="...">X</tg-emoji>`` -- a premium emoji, ``X``
   being the glyph a client without premium shows;
 * ``<a href="...">label</a>`` -- a hidden link, underlined as every link
-  of the channel's posts is.
+  of the channel's posts is;
+* ``<i>words</i>`` and ``<b>words</b>`` -- italic and bold words, plain
+  text inside: they do not nest and do not wrap another tag.
 
 Everything else is literal, with ``&amp;``, ``&lt;`` and ``&gt;`` standing
 for the three characters. A text with any other tag is refused rather
@@ -33,7 +35,9 @@ from dataclasses import dataclass
 from dataclasses import replace
 from datetime import datetime
 
+from minion_core.richtext import BOLD
 from minion_core.richtext import EMOJI
+from minion_core.richtext import ITALIC
 from minion_core.richtext import LINK
 from minion_core.richtext import UNDERLINE
 from minion_core.richtext import Span
@@ -51,6 +55,7 @@ _KEY_RE = re.compile(r'[a-z0-9-]{1,64}')
 _TAG_RE = re.compile(
     r'<tg-emoji emoji-id="(?P<id>\d+)">(?P<glyph>[^<]*)</tg-emoji>'
     r'|<a href="(?P<url>[^"<>]*)">(?P<label>[^<]*)</a>'
+    r'|<(?P<style>[ib])>(?P<words>[^<]+)</(?P=style)>'
 )
 
 
@@ -286,16 +291,27 @@ def message_of(markup: str) -> PremiumMessage:
 
     for match in _TAG_RE.finditer(markup):
         literal(markup[cursor : match.start()])
-        if match.group('id') is not None:
-            glyph = html.unescape(match.group('glyph'))
-            spans.append(Span(EMOJI, at, len(glyph), match.group('id')))
-        else:
-            glyph = html.unescape(match.group('label'))
-            url = html.unescape(match.group('url'))
-            spans.append(Span(LINK, at, len(glyph), url))
-            spans.append(Span(UNDERLINE, at, len(glyph)))
+        glyph, found = _spans_of(match, at)
+        spans.extend(found)
         parts.append(glyph)
         at += len(glyph)
         cursor = match.end()
     literal(markup[cursor:])
     return PremiumMessage(''.join(parts), tuple(spans))
+
+
+def _spans_of(match: re.Match[str], at: int) -> tuple[str, list[Span]]:
+    """Return a tag's visible text and its spans, placed at ``at``."""
+    if match.group('id') is not None:
+        glyph = html.unescape(match.group('glyph'))
+        return glyph, [Span(EMOJI, at, len(glyph), match.group('id'))]
+    if match.group('style') is not None:
+        words = html.unescape(match.group('words'))
+        kind = ITALIC if match.group('style') == 'i' else BOLD
+        return words, [Span(kind, at, len(words))]
+    label = html.unescape(match.group('label'))
+    url = html.unescape(match.group('url'))
+    return label, [
+        Span(LINK, at, len(label), url),
+        Span(UNDERLINE, at, len(label)),
+    ]

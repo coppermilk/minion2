@@ -215,9 +215,39 @@ def test_a_link_address_is_unescaped() -> None:
     assert message.spans[0].ref == 'https://x/?a=1&b=2'
 
 
+def test_italic_and_bold_words_become_spans_beside_emoji_and_link() -> None:
+    """``<i>`` and ``<b>`` give italic and bold runs; no tag in the text."""
+    message = siteposts.message_of(
+        '<i>soft</i> and <b>loud</b> <tg-emoji emoji-id="11">*</tg-emoji>'
+        ' <a href="https://x/y">go</a> a&amp;b'
+    )
+    assert message.text == 'soft and loud * go a&b'
+    assert list(message.spans) == [
+        richtext.Span(richtext.ITALIC, 0, 4),
+        richtext.Span(richtext.BOLD, 9, 4),
+        richtext.Span(richtext.EMOJI, 14, 1, '11'),
+        richtext.Span(richtext.LINK, 16, 2, 'https://x/y'),
+        richtext.Span(richtext.UNDERLINE, 16, 2),
+    ]
+
+
+def test_text_without_style_tags_is_read_as_before() -> None:
+    """A post with no ``<i>`` or ``<b>`` carries no style span."""
+    message = siteposts.message_of('plain words')
+    assert message.text == 'plain words'
+    assert message.spans == ()
+
+
 @pytest.mark.parametrize(
     'markup',
-    ['<b>bold</b>', 'a < b', '<tg-emoji emoji-id="x">*</tg-emoji>'],
+    [
+        '<u>under</u>',
+        '<b><i>both</i></b>',
+        '<b></b>',
+        '<b>open',
+        'a < b',
+        '<tg-emoji emoji-id="x">*</tg-emoji>',
+    ],
 )
 def test_an_unknown_tag_is_refused(markup: str) -> None:
     """Better no post than one with a tag showing in the channel."""
@@ -324,7 +354,7 @@ def test_an_old_approval_is_never_published(tmp_path: Path) -> None:
 
 def test_a_text_it_cannot_read_is_not_published(tmp_path: Path) -> None:
     """An unknown tag: no post, and no retry of a text that cannot change."""
-    rig = _Rig(tmp_path, _feed(_item(text='<b>new</b> video')))
+    rig = _Rig(tmp_path, _feed(_item(text='<u>new</u> video')))
     poster = rig.poster()
     asyncio.run(poster.poll(NOW))
     asyncio.run(poster.poll(NOW + HOUR))
@@ -878,7 +908,7 @@ def test_a_refused_comment_is_not_sent_again(tmp_path: Path) -> None:
 @pytest.mark.usefixtures('_no_wait')
 def test_a_comment_with_unknown_markup_is_dropped(tmp_path: Path) -> None:
     """Better no comment than a tag showing; the post is unaffected."""
-    rig = _Rig(tmp_path, _feed(_item(comment='<b>x</b>')))
+    rig = _Rig(tmp_path, _feed(_item(comment='<u>x</u>')))
     asyncio.run(rig.poster().poll(NOW))
     assert [kind for kind, *_ in rig.account.sent] == ['photo']
     assert rig.account.thread_calls == 0
