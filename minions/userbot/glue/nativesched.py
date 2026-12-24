@@ -90,7 +90,9 @@ class NativeSchedule:
                 due,
                 run.held,
                 {
-                    q.msg_id: nativesched.Queued(q.msg_id, q.at, q.text)
+                    q.msg_id: nativesched.Queued(
+                        q.msg_id, q.at, q.text, q.media, q.grouped_id
+                    )
                     for q in queue
                 },
                 {k: m.text for k, m in run.messages.items()},
@@ -153,7 +155,7 @@ class NativeSchedule:
             self._failed[post.key] = digest
             log.warning('native schedule: %s was not queued', post.key)
             return None
-        ids = await self._frames(run.target, first)
+        ids, seen = await self._frames(run.target, first)
         log.info('native schedule: %s queued for %s', post.key, when)
         return Tracked(
             post.key,
@@ -162,15 +164,21 @@ class NativeSchedule:
             post.publish_at or 0.0,
             message.text,
             digest,
+            seen,
         )
 
-    async def _frames(self, target: int, first: int) -> tuple[int, ...]:
-        """Return the ids of everything the send queued (an album's frames)."""
+    async def _frames(
+        self, target: int, first: int
+    ) -> tuple[tuple[int, ...], str]:
+        """Return what the send queued: all frame ids and the first's media."""
         queue = await self.deps.account.queued(target) or []
-        group = next((q.grouped_id for q in queue if q.msg_id == first), 0)
-        if not group:
-            return (first,)
-        return tuple(sorted(q.msg_id for q in queue if q.grouped_id == group))
+        head = next((q for q in queue if q.msg_id == first), None)
+        seen = head.media if head else ''
+        if head is None or not head.grouped_id:
+            return (first,), seen
+        group = head.grouped_id
+        ids = tuple(sorted(q.msg_id for q in queue if q.grouped_id == group))
+        return ids, seen
 
     async def _edit(
         self, post: SitePost, old: Tracked, run: _Run
@@ -215,6 +223,7 @@ class NativeSchedule:
                 float(v['at']),
                 str(v['text']),
                 str(v['media']),
+                str(v.get('seen', '')),
             )
             for k, v in raw.items()
         }
@@ -250,7 +259,12 @@ class NativeSchedule:
                 ]
             ],
             'drift': [
-                {'key': d.key, 'kind': d.kind, 'detail': d.detail}
+                {
+                    'key': d.key,
+                    'kind': d.kind,
+                    'detail': d.detail,
+                    'label': d.label,
+                }
                 for d in drift[:REPORT_MAX]
             ],
             'foreign': sum(1 for q in queue if q.msg_id not in ours),
