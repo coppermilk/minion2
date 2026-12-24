@@ -255,6 +255,14 @@ class Text:
     schedule: datetime | None = None
 
 
+def _media_sign(media: object) -> str:
+    """Return a stable mark of a message's picture or file; '' for none."""
+    if media is None:
+        return ''
+    inner = getattr(media, 'photo', None) or getattr(media, 'document', None)
+    return f'{type(media).__name__}:{getattr(inner, "id", "")}'
+
+
 @dataclass(frozen=True)
 class Queued:
     """One message of a chat's scheduled queue."""
@@ -263,6 +271,7 @@ class Queued:
     at: float  # the hour it goes out (epoch)
     text: str
     grouped_id: int = 0  # an album's number; 0 = a single message
+    media: str = ''  # what the message carries (kind and id); '' = text only
 
 
 @dataclass(frozen=True)
@@ -954,6 +963,7 @@ class Account:
                 epoch(getattr(raw, 'date', None)),
                 str(getattr(raw, 'message', '') or ''),
                 int(getattr(raw, 'grouped_id', 0) or 0),
+                _media_sign(getattr(raw, 'media', None)),
             )
             for raw in getattr(got, 'messages', None) or ()
         ]

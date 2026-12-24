@@ -15,6 +15,7 @@ import asyncio
 import json
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -76,7 +77,12 @@ class _Account:
     async def send_photo(
         self, chat: int, photo: str, text: userchat.Text
     ) -> int:
-        return await self.send(chat, text)
+        sent = await self.send(chat, text)
+        self.queue = [
+            replace(q, media='MessageMediaPhoto:7') if q.msg_id == sent else q
+            for q in self.queue
+        ]
+        return sent
 
     async def send(self, chat: int, text: userchat.Text) -> int:
         self.calls.append('place')
@@ -98,7 +104,7 @@ class _Account:
         when = text.schedule
         self.calls.append('edit')
         self.queue = [
-            userchat.Queued(q.msg_id, when.timestamp(), text.body)
+            replace(q, at=when.timestamp(), text=text.body)
             if q.msg_id == msg_id
             else q
             for q in self.queue
@@ -274,7 +280,12 @@ def test_what_the_owner_deleted_is_reported_not_requeued(
     rig.tick(_feed([], [_item()]), NOW + 600)
     assert rig.account.calls == ['place']
     assert rig.report()['drift'] == [
-        {'key': 'own-1', 'kind': 'missing', 'detail': ''}
+        {
+            'key': 'own-1',
+            'kind': 'missing',
+            'detail': '',
+            'label': 'edited_in_telegram',
+        }
     ]
 
 
@@ -283,7 +294,7 @@ def test_an_hour_the_owner_moved_is_not_written_over(tmp_path: Path) -> None:
     rig = _Rig(tmp_path)
     rig.tick(_feed([], [_item()]))
     q = rig.account.queue[0]
-    rig.account.queue = [userchat.Queued(q.msg_id, q.at + 3600, q.text)]
+    rig.account.queue = [replace(q, at=q.at + 3600)]
     rig.tick(_feed([], [_item(text='site edit')]), NOW + 600)
     assert 'edit' not in rig.account.calls
     assert rig.report()['drift'][0]['kind'] == 'time'
@@ -352,3 +363,55 @@ def test_a_feed_without_the_scheduled_key_has_none() -> None:
         siteposts.parse_scheduled(json.dumps({'version': 2, 'posts': []}))
         == []
     )
+
+
+def _drifted(rig: _Rig, **change: object) -> None:
+    """Queue a post, then let the owner change its queued message by hand."""
+    rig.tick(_feed([], [_item()]))
+    rig.account.queue = [replace(q, **change) for q in rig.account.queue]  # type: ignore[arg-type]
+
+
+def _untouched_after_site_edit(rig: _Rig, kind: str) -> None:
+    rig.tick(_feed([], [_item(text='site edit', at=NOW + 3 * DAY)]), NOW + 600)
+    assert rig.account.calls == ['place']  # no edit, delete or new place
+    assert [d['kind'] for d in rig.report()['drift']] == [kind]
+    assert rig.report()['drift'][0]['label'] == 'edited_in_telegram'
+
+
+def test_a_photo_the_owner_swapped_is_kept(tmp_path: Path) -> None:
+    """A photo the owner swapped is kept over a later site edit."""
+    rig = _Rig(tmp_path)
+    _drifted(rig, media='MessageMediaPhoto:8')
+    _untouched_after_site_edit(rig, 'media')
+
+
+def test_a_caption_the_owner_changed_is_kept(tmp_path: Path) -> None:
+    """A caption the owner changed on a photo post is kept."""
+    rig = _Rig(tmp_path)
+    _drifted(rig, text='my words')
+    _untouched_after_site_edit(rig, 'caption')
+
+
+def test_an_album_the_owner_regrouped_is_kept(tmp_path: Path) -> None:
+    """An album that gained a frame by hand is kept."""
+    rig = _Rig(tmp_path)
+    rig.tick(_feed([], [_item()]))
+    first = rig.account.queue[0]
+    rig.account.queue = [
+        replace(first, grouped_id=9),
+        userchat.Queued(900, first.at, '', 9),
+    ]
+    rig.tick(_feed([], [_item()]), NOW + 100)
+    _untouched_after_site_edit(rig, 'album')
+
+
+def test_a_post_the_owner_edited_is_not_deleted_when_withdrawn(
+    tmp_path: Path,
+) -> None:
+    """A withdrawn post with the owner's edit stays in the queue."""
+    rig = _Rig(tmp_path)
+    _drifted(rig, text='my words')
+    rig.tick(_feed([], []), NOW + 600)
+    assert rig.account.calls == ['place']
+    assert len(rig.account.queue) == 1
+    assert rig.report()['drift'][0]['label'] == 'edited_in_telegram'
