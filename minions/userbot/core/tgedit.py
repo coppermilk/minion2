@@ -18,7 +18,9 @@ site repository's ``data/tgedit/``)::
         {"post": 0, "action": "pin_new", "new": "a new post, pinned"},
         {"post": 1170, "action": "pin", "new": "on"},
         {"post": 0, "action": "about", "old": "the whole current about",
-         "new": "the whole new about"}]}]}
+         "new": "the whole new about"},
+        {"post": 0, "action": "dm", "old": "@username",
+         "new": "one private message, plain text, up to 1000 characters"}]}]}
 
 Approval is the merge into the site's ``main``: the site build refuses a
 package that breaks this schema, so this module only parses the feed and
@@ -92,9 +94,10 @@ PIN_NEW = 'pin_new'
 PIN = 'pin'
 ABOUT = 'about'
 DROP_EMOJI = 'drop_emoji'
-ACTIONS = (EDIT, DELETE, LINK, DESC, PIN_NEW, PIN, ABOUT, DROP_EMOJI)
-CHANNEL_ACTIONS = (DESC, PIN_NEW, ABOUT)
-"""Actions on the channel itself; they carry ``post`` 0."""
+DM = 'dm'
+ACTIONS = (EDIT, DELETE, LINK, DESC, PIN_NEW, PIN, ABOUT, DROP_EMOJI, DM)
+CHANNEL_ACTIONS = (DESC, PIN_NEW, ABOUT, DM)
+"""Actions with ``post`` 0: the channel itself, or a private message."""
 PIN_ON, PIN_OFF = 'on', 'off'
 PIN_STATES = (PIN_ON, PIN_OFF)
 """What a ``pin`` item's ``new`` says: pin the post, or unpin it."""
@@ -105,6 +108,8 @@ MIN_PAUSE_SEC = 10.0
 """Hard floor between two writes; the config may only raise it."""
 ABOUT_LIMIT = 255
 """Telegram's limit on a channel description, in characters."""
+DM_LIMIT = 1000
+"""The longest private message the site's ``dm`` action may carry."""
 
 APPLIED = 'applied'
 SKIPPED = 'skipped'
@@ -154,6 +159,8 @@ _ADDRESS = re.compile(r'https://[^\s<>"\'\x00-\x1f\x7f]+')
 """An address a link may point to: https, no space, quote or angle."""
 _EMOJI_ID = re.compile(r'[0-9]{1,20}')
 _TAG_PIECE = re.compile(r'</?tg-emoji|emoji-id=')
+_USERNAME = re.compile(r'@[A-Za-z][A-Za-z0-9_]{4,31}')
+"""The addressee of a ``dm``: an @username, as Telegram allows one."""
 """What is left of a tag that ``_TAG`` did not read: broken markup."""
 
 
@@ -376,15 +383,22 @@ def _require(n: int, item: Item) -> None:
         raise _fail(
             n, f'{item.action} needs post {"0" if on_channel else ">0"}'
         )
-    needs_old = item.action in {EDIT, LINK, ABOUT, DROP_EMOJI}
-    needs_new = item.action in {LINK, DESC, PIN_NEW, PIN, ABOUT}
+    needs_old = item.action in {EDIT, LINK, ABOUT, DROP_EMOJI, DM}
+    needs_new = item.action in {LINK, DESC, PIN_NEW, PIN, ABOUT, DM}
     if (needs_old and not item.old) or (needs_new and not item.new):
         raise _fail(n, f'{item.action} needs a non-empty old/new')
     if item.action == PIN and item.new not in PIN_STATES:
         raise _fail(n, f'pin needs new to be one of {PIN_STATES}')
     _require_drop(n, item)
+    _require_dm(n, item)
     if item.link_to and (item.action != EDIT or not item.new):
         raise _fail(n, 'link_to goes with an edit that has a new text')
+
+
+def _require_dm(n: int, item: Item) -> None:
+    """Check a ``dm``: ``old`` is the addressee's @username."""
+    if item.action == DM and not _USERNAME.fullmatch(item.old):
+        raise _fail(n, 'dm needs old to be an @username')
 
 
 def _require_drop(n: int, item: Item) -> None:
@@ -944,6 +958,19 @@ def plan_about_set(about: str, item: Item, guard: Guard) -> str:
         (about == item.new, ALREADY),
         (about != item.old, NOT_FOUND),
         (len(item.new) > ABOUT_LIMIT, TOO_LONG),
+    )
+    return next((why for hit, why in problems if hit), '')
+
+
+def plan_dm(item: Item, guard: Guard) -> str:
+    """Dry-run a private message: '' when it may go out, else why not.
+
+    The text goes out as it is written: plain, no premium-emoji markup.
+    """
+    problems = (
+        (bool(_TAG_PIECE.search(item.new)), MARKUP),
+        (guard.names(item.new), PROTECTED),
+        (len(item.new) > DM_LIMIT, TOO_LONG),
     )
     return next((why for hit, why in problems if hit), '')
 

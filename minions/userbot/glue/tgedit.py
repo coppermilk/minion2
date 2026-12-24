@@ -499,6 +499,7 @@ class ChannelEditor:
             raise ChannelUnreadableError(msg)
         await self._posts(run, package.items, rights)
         await self._pins(run, package.items, rights)
+        await self._dms(run, package.items)
         await self._channel(run, package.items, rights)
         self._report(run)
 
@@ -551,7 +552,10 @@ class ChannelEditor:
     ) -> None:
         """Dry-run and apply the description and new-pin items."""
         for item in items:
-            if item.action not in tgedit.CHANNEL_ACTIONS:
+            if (
+                item.action not in tgedit.CHANNEL_ACTIONS
+                or item.action == tgedit.DM
+            ):
                 continue
             needs = {NEEDS[item.action]} | (
                 {'post'} if item.action == tgedit.PIN_NEW else set()
@@ -574,6 +578,26 @@ class ChannelEditor:
             if item.action != tgedit.PIN:
                 continue
             run.outcomes.append(await self._pin_one(run, item, rights))
+
+    async def _dms(self, run: _Run, items: tuple[tgedit.Item, ...]) -> None:
+        """Send the package's private messages; no channel right needed."""
+        for item in items:
+            if item.action == tgedit.DM:
+                run.outcomes.append(await self._dm(run, item))
+
+    async def _dm(self, run: _Run, item: tgedit.Item) -> tgedit.Outcome:
+        """Dry-run one private message and, live, journal and send it."""
+        why = tgedit.plan_dm(item, self.guard)
+        if why:
+            return tgedit.Outcome(item, tgedit.SKIPPED, why)
+        if not run.live:
+            return tgedit.Outcome(item, tgedit.DRY_OK)
+        await self._pace(run)
+        self._journal(run.package, 'dm', {'to': item.old, 'text': item.new})
+        sent = await self.deps.account.send_dm(
+            item.old, userchat.Text(item.new)
+        )
+        return _one(item, landed=bool(sent))
 
     async def _pin_one(
         self, run: _Run, item: tgedit.Item, rights: frozenset[str]
