@@ -197,7 +197,7 @@ def test_count_writes_the_comment_texts_without_authors(
     assert '777' not in path.read_text()
 
 
-def test_an_unreadable_thread_keeps_the_last_texts(tmp_path: Path) -> None:
+def test_an_unreadable_thread_keeps_its_last_texts(tmp_path: Path) -> None:
     """A thread that cannot be read must not look like deleted comments."""
     thread = [_comment(7, 'first')]
     good, _ = _counter(
@@ -209,6 +209,33 @@ def test_an_unreadable_thread_keeps_the_last_texts(tmp_path: Path) -> None:
     broken, _ = _counter(tmp_path, [userchat.Msg(id=1185, comments=1)], {})
     asyncio.run(broken.count(NOW + 60))
     assert path.read_text() == before
+
+
+def test_one_unreadable_thread_does_not_stop_the_other_posts(
+    tmp_path: Path,
+) -> None:
+    """1196 reads empty; 1185 is written and 1170 keeps its texts."""
+    first, _ = _counter(
+        tmp_path,
+        [userchat.Msg(id=1170, comments=1)],
+        {1170 + ROOT: [_comment(5, 'old')]},
+    )
+    asyncio.run(first.count(NOW))
+    posts = [
+        userchat.Msg(id=1196, comments=14),
+        userchat.Msg(id=1185, comments=1),
+        userchat.Msg(id=1170, comments=1),
+    ]
+    counter, _ = _counter(
+        tmp_path, posts, {1185 + ROOT: [_comment(7, 'fresh')]}
+    )
+    asyncio.run(counter.count(NOW + 60))
+    path = tmp_path / 'outbox' / comments.TEXTS_FILE
+    got = json.loads(path.read_text())['comments']
+    assert [(c['post'], c['text']) for c in got] == [
+        (1185, 'fresh'),
+        (1170, 'old'),
+    ]
 
 
 def test_texts_are_not_rewritten_when_only_the_time_changed(
