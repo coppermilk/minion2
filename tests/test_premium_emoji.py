@@ -19,6 +19,7 @@ from minion_core.richtext import EMOJI
 from minion_core.richtext import LINK
 from minion_core.richtext import UNDERLINE
 from minion_core.richtext import Span
+from minions.userbot.core import siteposts
 from minions.userbot.core.models import Emoji
 from minions.userbot.engines import premium_emoji
 from tests.conftest import install_telethon_stub
@@ -124,3 +125,12 @@ def test_a_message_with_no_formatting_carries_no_spans() -> None:
         id=1, message='hi', entities=None, reply_to=None, reactions=None
     )
     assert userchat._msg(plain).spans == ()
+
+
+def test_italic_and_bold_offsets_count_utf16_units() -> None:
+    """Style runs after a non-BMP glyph shift by its two UTF-16 units."""
+    message = siteposts.message_of(f'{FIRE} <i>one</i> <b>two</b>')
+    assert _triples(message) == [
+        ('Italic', 3, 3, None),
+        ('Bold', 7, 3, None),
+    ]

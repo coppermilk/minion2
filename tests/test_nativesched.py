@@ -415,3 +415,14 @@ def test_a_post_the_owner_edited_is_not_deleted_when_withdrawn(
     assert rig.account.calls == ['place']
     assert len(rig.account.queue) == 1
     assert rig.report()['drift'][0]['label'] == 'edited_in_telegram'
+
+
+def test_a_styled_post_is_queued_once_and_never_drifts(tmp_path: Path) -> None:
+    """Styled words queue as plain text; the next poll sees no drift."""
+    rig = _Rig(tmp_path)
+    feed = _feed([], [_item(text='a <i>soft</i> and <b>loud</b> word')])
+    rig.tick(feed)
+    assert [q.text for q in rig.account.queue] == ['a soft and loud word']
+    rig.tick(feed, NOW + 600)
+    assert rig.account.calls == ['place']
+    assert rig.report()['drift'] == []
