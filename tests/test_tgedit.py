@@ -2095,3 +2095,69 @@ def test_the_dry_check_reads_a_drop_as_unchecked() -> None:
     assert tgedit_check._unseen(gone).status == tgedit_check.UNCHECKED
     kept = tgedit.Outcome(_edit('x'), tgedit.SKIPPED, tgedit.NOT_FOUND)
     assert tgedit_check._unseen(kept) is kept
+
+
+def test_italic_reads_only_on_an_edit_with_new_words_and_no_link() -> None:
+    """The key is a list of [offset, length] inside new, nothing else."""
+    one = _parse(
+        [
+            {
+                'post': 7,
+                'action': 'edit',
+                'old': 'a',
+                'new': 'bcd',
+                'italic': [[1, 2]],
+            }
+        ]
+    )
+    assert one.items[0].italic == ((1, 2),)
+    base = {'post': 7, 'action': 'edit', 'old': 'a', 'new': 'bcd'}
+    for extra in (
+        {'italic': []},
+        {'italic': [[0, 0]]},
+        {'italic': [[-1, 1]]},
+        {'italic': [[2, 2]]},
+        {'italic': [[0]]},
+        {'italic': 'x'},
+        {'italic': [[0, 1]], 'link_to': SITE},
+        {'italic': [[0, 1]], 'action': 'link'},
+    ):
+        with pytest.raises(tgedit.PackageError, match=r'italic'):
+            _parse([{**base, **extra}])
+
+
+def test_an_edit_with_italic_puts_italic_over_its_words_in_utf16() -> None:
+    """The ranges count UTF-16 units of new and shift with later edits."""
+    post = _post(f'{FIRE} LOUD title', (0, 2, 'emoji', ''))
+    item = tgedit.Item(7, tgedit.EDIT, 'LOUD', 'quiet', italic=((0, 5),))
+    plan = tgedit.plan_post(post, (item,), GUARD_EMOJI)
+    assert plan.outcomes[0].status == tgedit.DRY_OK
+    assert plan.text == f'{FIRE} quiet title'
+    assert plan.italic == ((_units16(f'{FIRE} '), 5),)
+    later = tgedit.plan_post(
+        post, (item, _edit(FIRE, f'{FIRE}{FIRE}')), GUARD_EMOJI
+    )
+    assert _status(later)[0] == (tgedit.DRY_OK, '')
+
+
+def test_a_later_edit_may_not_cut_across_the_new_italic() -> None:
+    """Italic is an entity like any other: a cut over its edge is refused."""
+    post = _post(f'{FIRE} LOUD title', (0, 2, 'emoji', ''))
+    item = tgedit.Item(7, tgedit.EDIT, 'LOUD', 'quiet', italic=((0, 5),))
+    plan = tgedit.plan_post(post, (item, _edit('et ti', 'X')), GUARD_EMOJI)
+    assert _status(plan) == [
+        (tgedit.DRY_OK, ''),
+        (tgedit.SKIPPED, tgedit.FORMATTING),
+    ]
+
+
+def test_italic_becomes_a_telethon_italic_entity() -> None:
+    """The written post carries a real italic entity, not marks in text."""
+    from minion_core.adapters import userchat
+
+    edit = userchat.Relinked('quiet title', (), italic=((0, 5),))
+    post = userchat.Linked(1, 'LOUD title', (), (), (), (), ())
+    ents = userchat._reentities(post, edit)
+    assert [(type(e).__name__, e.offset, e.length) for e in ents] == [
+        ('MessageEntityItalic', 0, 5)
+    ]

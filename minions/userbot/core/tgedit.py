@@ -50,6 +50,10 @@ network or Telegram, so every rule is under a test:
   and carries no premium emoji, else ``link_emoji``) become a link to
   it, a real text-url entity, never raw markup. An edit whose words meet
   another link is skipped as ``formatting``;
+* **italic on words** -- an ``edit`` may carry ``italic``, a list of
+  ``[offset, length]`` ranges of ``new`` in UTF-16 units: each becomes a
+  real italic entity (the site turns its ``{i}..{/i}`` marks into this).
+  ``new`` then carries no premium emoji and the edit no ``link_to``;
 * **no channel text without a premium emoji** -- a pin_new whose ``new``
   carries no tag, and an edit that writes words into a post left without
   any premium emoji, are skipped as ``no_premium_emoji`` (the channel's
@@ -138,13 +142,18 @@ EMOJI = 'emoji'
 """The entity kind of a premium (custom) emoji."""
 NEW_LINK = 'new_link'
 """The entity kind of a link an edit just put on its words."""
+ITALIC = 'italic'
+"""The entity kind of italic an edit just put on its words."""
 LINK_LIMIT = 2000
 """Longest address an edit may link to, in characters."""
 
 DROPPABLE = frozenset({'5413595874750148652'})
 """Premium-emoji ids ``drop_emoji`` may remove: no. 51, red speech bubbles."""
 
-_KEYS = frozenset({'post', 'action', 'old', 'new', 'only_if_empty', 'link_to'})
+_KEYS = frozenset(
+    {'post', 'action', 'old', 'new', 'only_if_empty', 'link_to', 'italic'}
+)
+_RANGE = ('offset', 'length')
 _PACKAGE_KEYS = frozenset({'id', 'author', 'why', 'edits'})
 _ID = re.compile(r'[0-9]+-[a-z0-9]+(?:-[a-z0-9]+)*')
 """A package id: the number of the note it came from, a dash, a word."""
@@ -179,6 +188,8 @@ class Item:
     only_if_empty: bool = False
     link_to: str = ''
     """An ``edit`` only: the address the words of ``new`` link to."""
+    italic: tuple[tuple[int, int], ...] = ()
+    """An ``edit`` only: ``(offset, length)`` ranges of ``new``, UTF-16."""
 
 
 @dataclass(frozen=True)
@@ -248,6 +259,8 @@ class PostPlan:
     """Links the edits put on words: ``(offset, length, address)``, UTF-16."""
     drop: frozenset[int] = frozenset()
     """Indexes of the post's own entities to leave out of the written post."""
+    italic: tuple[tuple[int, int], ...] = ()
+    """Italic the edits put on words: ``(offset, length)``, UTF-16."""
 
     @property
     def changes(self) -> bool:
@@ -337,6 +350,7 @@ def _item(n: int, raw: object) -> Item:
         new=_text(n, raw.get('new', '')),
         only_if_empty=raw.get('only_if_empty', False) is True,
         link_to=_address(n, raw.get('link_to', '')),
+        italic=_italic(n, raw.get('italic', ())),
     )
     _require(n, item)
     return item
@@ -376,6 +390,34 @@ def _address(n: int, value: object) -> str:
     return value
 
 
+def _italic(n: int, value: object) -> tuple[tuple[int, int], ...]:
+    """Return the ``italic`` ranges: a list of [offset, length] pairs."""
+    if value == ():
+        return ()
+    if not isinstance(value, list) or not value:
+        raise _fail(n, 'italic must be a non-empty list of [offset, length]')
+    return tuple(_range(n, pair) for pair in value)
+
+
+def _range(n: int, pair: object) -> tuple[int, int]:
+    """Return one italic (offset, length): whole numbers, length >= 1."""
+    parts = tuple(pair) if isinstance(pair, list) else ()
+    bad = _fail(n, 'italic must be a list of [offset, length]')
+    if len(parts) != len(_RANGE):
+        raise bad
+    offset, length = parts
+    if not (_whole_number(offset) and _whole_number(length)):
+        raise bad
+    if offset < 0 or length < 1:
+        raise bad
+    return offset, length
+
+
+def _whole_number(value: object) -> bool:
+    """Whether ``value`` is an int (and not a bool)."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _require(n: int, item: Item) -> None:
     """Check the fields each action needs."""
     on_channel = item.action in CHANNEL_ACTIONS
@@ -393,6 +435,17 @@ def _require(n: int, item: Item) -> None:
     _require_dm(n, item)
     if item.link_to and (item.action != EDIT or not item.new):
         raise _fail(n, 'link_to goes with an edit that has a new text')
+    _require_italic(n, item)
+
+
+def _require_italic(n: int, item: Item) -> None:
+    """Check ``italic``: an edit with new words, no link, ranges inside."""
+    if not item.italic:
+        return
+    if item.action != EDIT or not item.new or item.link_to:
+        raise _fail(n, 'italic goes with an edit that has a new text')
+    if any(o + size > _units(item.new) for o, size in item.italic):
+        raise _fail(n, 'italic range lies outside new')
 
 
 def _require_dm(n: int, item: Item) -> None:
@@ -596,6 +649,8 @@ class _Draft:
     """Entity index -> id of a premium emoji an edit added."""
     linked: dict[int, str] = field(default_factory=dict)
     """Entity index -> address of a link an edit put on its words."""
+    slanted: set[int] = field(default_factory=set)
+    """Indexes of the italic entities an edit put on its words."""
     dropped: set[int] = field(default_factory=set)
     """Indexes of the post's own emoji a ``drop_emoji`` removed."""
 
@@ -610,6 +665,10 @@ class _Draft:
         return tuple(
             (*self.spans[i], ident) for i, ident in self.added.items()
         )
+
+    def italics(self) -> tuple[tuple[int, int], ...]:
+        """Return the added italic as (offset, length), in UTF-16."""
+        return tuple(self.spans[i] for i in sorted(self.slanted))
 
     def links(self) -> tuple[tuple[int, int, str], ...]:
         """Return the added links as (offset, length, address), in UTF-16."""
@@ -671,6 +730,7 @@ class _Draft:
             self._decorate(where[0], new)
             if item.link_to:
                 self._enlink(where[0], new.text, item.link_to)
+            self._enslant(where[0], item.italic)
         return why
 
     def _words(self, item: Item) -> Markup | str:
@@ -683,7 +743,10 @@ class _Draft:
         except MarkupError as exc:
             return exc.reason
         # a link covers words, not a premium emoji
-        return LINK_EMOJI if item.link_to and new.spans else new
+        if item.link_to and new.spans:
+            return LINK_EMOJI
+        # italic ranges count the plain words: emoji in them would shift them
+        return FORMATTING if item.italic and new.spans else new
 
     def _nested(self, where: tuple[int, int], url: str) -> str:
         """Return ``FORMATTING`` when a link would meet another link.
@@ -710,6 +773,17 @@ class _Draft:
         self.spans.append((at, _units(text)))
         self.kinds.append(NEW_LINK)
         self.linked[len(self.spans) - 1] = url
+
+    def _enslant(self, at: int, ranges: tuple[tuple[int, int], ...]) -> None:
+        """Add the italic entities over the words just spliced in at ``at``.
+
+        Added after the splice, like a link: later edits shift them, and
+        ``_cuts`` keeps a cut from crossing their edges.
+        """
+        for offset, length in ranges:
+            self.spans.append((at + offset, length))
+            self.kinds.append(ITALIC)
+            self.slanted.add(len(self.spans) - 1)
 
     def _bare(self, new: Markup) -> str:
         """Return ``NO_PREMIUM_EMOJI`` when ``new`` would leave the post bare.
@@ -893,6 +967,7 @@ def plan_post(
         draft.emoji(),
         links=draft.links(),
         drop=frozenset(draft.dropped),
+        italic=draft.italics(),
     )
 
 
