@@ -426,3 +426,14 @@ def test_a_styled_post_is_queued_once_and_never_drifts(tmp_path: Path) -> None:
     rig.tick(feed, NOW + 600)
     assert rig.account.calls == ['place']
     assert rig.report()['drift'] == []
+
+
+def test_a_quoted_post_is_queued_once_and_never_drifts(tmp_path: Path) -> None:
+    """A quote queues as plain text; the next poll sees no drift."""
+    rig = _Rig(tmp_path)
+    feed = _feed([], [_item(text='so?\n<blockquote>what now</blockquote>')])
+    rig.tick(feed)
+    assert [q.text for q in rig.account.queue] == ['so?\nwhat now']
+    rig.tick(feed, NOW + 600)
+    assert rig.account.calls == ['place']
+    assert rig.report()['drift'] == []

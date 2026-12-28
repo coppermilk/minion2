@@ -134,3 +134,9 @@ def test_italic_and_bold_offsets_count_utf16_units() -> None:
         ('Italic', 3, 3, None),
         ('Bold', 7, 3, None),
     ]
+
+
+def test_blockquote_offsets_count_utf16_units() -> None:
+    """A quote after a non-BMP glyph shifts by its two UTF-16 units."""
+    message = siteposts.message_of(f'{FIRE} <blockquote>why</blockquote>')
+    assert _triples(message) == [('Blockquote', 3, 3, None)]
