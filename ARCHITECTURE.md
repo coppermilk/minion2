@@ -60,3 +60,5 @@ flowchart TB
 - **The remaining bots stay.** `inbox` (ingest), `moderator`/`props` (chat
   commands) and `sort`/`batch` (folder watch + cron) are not file-processors
   coupled to Telegram, so they keep running as single in-process belts.
+  `subs` (folder watch + Whisper) is a daemon of the same kind: no Telegram,
+  one watched folder, its results written next to the videos.

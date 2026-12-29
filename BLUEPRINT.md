@@ -248,10 +248,11 @@ minion_core/
     scripts.py    weekly Google Docs script text for the classify hint (requests)
     vision.py     embeddings/nearest + text embed + person masks + faces (torch et al.)
     video.py      probe + frame extraction                     (ffmpeg/ffprobe)
+    whisper.py    speech -> words with times, one loaded model (faster-whisper)
     files.py      stem/usd_prim/next_free_path, EXIF, validate/sanitize, dedup, atomic, lock (Pillow, piexif)
 minions/
   sort/ censor_blur/ censor_black/ restore/ fetch/ frames/ inbox/
-  catch/ week-clean/ moderator/ props/ print/ _template/
+  catch/ week-clean/ moderator/ props/ print/ subs/ _template/
 ```
 
 Import direction is strictly downward: bots -> adapters/kernel/settings;
@@ -380,12 +381,16 @@ that folder's `_done/` (files.Shelve).
 | moderator | streaming | admin panel: backend toggle (`local`/`gemini`/`status`), `clean`, `config`/`set`/`get`/`reset` (runtime `admin.json`), `bed`/`wishlist` status, `whois` | `TG_TOKEN_MODERATOR` |
 | props | streaming | scenario (pasted or the weekly script) -> the active model lists props -> matched against the `Pr*` library (name + CLIP text->image) -> have/need reply | `TG_TOKEN_PROPS` |
 | print | streaming | PDF in `print/` -> spooler -> `print/_done/` | `print_spooler`: lp / SumatraPDF argv |
+| subs | watch daemon | video without subtitles in the watched folder -> Whisper -> `<video>.ru.srt` + transcript JSON beside it; the text and a one-time measurement of the NAS go to the outbox for the site | `SUBS_WATCH`, `SUBS_MODEL` (`auto` / a model), `SUBS_POLL_SEC`, `SUBS_OUTBOX` |
 | kindle | outlier | Google Doc -> PDF -> `print/`; weekly archive | Apps Script (off-kernel, declared, not disguised) |
 
 Two honest kinds: **streaming** bots are per-file belts drained forever;
 **batch** bots operate on a whole folder, orchestrate adapters directly (the
 belt algebra would be a poor fit), run one-shot under cron, and hold the lock
-of section 8.
+of section 8. **subs** is a batch pass kept alive as a daemon: every pass
+works on the whole watched folder and is bounded (capped scan, one try per
+video per pass); the loop around the passes is that daemon's drain, and a
+pass that raises is logged and retried at the next poll.
 
 Sort is three named passes: **Classify** (one JSON verdict per image from the
 active backend -- local Qwen or Gemini, `adapters/backend.py` -- decides BOTH
@@ -471,7 +476,7 @@ with doubles at the adapter boundary only.
 
 | Aspect | Windows | NAS (Docker) | Cloud |
 |--------|---------|--------------|-------|
-| Bots | print (SumatraPDF axis), catch (Downloads watcher) | streaming bots, sort (watch daemon), week-clean | kindle |
+| Bots | print (SumatraPDF axis), catch (Downloads watcher) | streaming bots, sort (watch daemon), week-clean, subs (watch daemon) | kindle |
 | `DRIVE` | `.env` (e.g. `C:\Users\a\My Drive`) | compose `DRIVE=/data` | Apps Script `Config.gs` |
 | Filesystem | Drive for Desktop (mapped) | `${DRIVE_NAS}` bind at `/data` | Drive API |
 | Launch | Task Scheduler, bare Python | `docker compose up -d` | Apps Script trigger |

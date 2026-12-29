@@ -25,6 +25,7 @@ as a no-op instead of crashing (REQ-DEG-001).
 | [props](#props) | streaming | scenario -> recommended props |
 | [donations](#donations) | streaming | donor alerts + the "under the bed" game |
 | [wishlist](#wishlist) | batch | daily wishlist diff -> gifts and new wants |
+| [subs](#subs) | watch daemon | video without subtitles -> Whisper -> `.ru.srt` + the site |
 | [print](#print) | streaming | PDF in `print/` -> spooler |
 | [kindle](#kindle) | outlier | Apps Script, off-kernel |
 
@@ -227,6 +228,124 @@ to `DONATION_CHAT`), both live admin knobs; an empty bed is never posted.
   `wishlist_announce` (admin -- the cron fires the run, the bot honors the
   toggle). Public wishlist scraping is best-effort: an Amazon anti-bot
   page may need cookies/a proxy, and the selectors may need tuning.
+
+## subs
+
+- **Kind:** watch daemon (NAS). **Token:** none. Site task 850.
+- Every finished video that has no subtitles next to it gets them: Whisper
+  hears the speech on the NAS's CPU, the site's cutting rules
+  (`minions/bots/subs/cues.py`, a byte-for-byte port of the site's
+  `scripts/reference/build_subtitles.py`) cut it into cues, and
+  `<video name>.ru.srt` plus the transcript JSON land next to the video.
+  The text also goes to the site through the outbox, so the team reads a
+  fresh video's words without waiting for the owner's computer.
+
+**What counts as a video without subtitles.** A `*.mp4`, `*.mov` or
+`*.mkv` (any letter case) anywhere under the watched folder whose own
+folder holds none of: a same-stem `.srt`, `.vtt`, `.ru.srt`, `.ru.vtt` or
+`.transcript.json`, or the folder transcript the site's sync reads (the
+Russian file name `TRANSCRIPT_NAME` in `rules.py`, "transkriptsiya.json"
+in Cyrillic). Names starting with `.`, `~`, `@` or `#` (hidden and
+temporary files, the NAS's `@eaDir` and `#recycle`) are never looked at.
+A file modified in the last `SUBS_SETTLE_SEC` seconds is still being
+copied and waits.
+
+**The work loop.** One video at a time, the oldest modification time
+first. Per video: transcribe -> cut -> write the transcript, then
+`<stem>.ru.srt` (UTF-8 with a BOM and CRLF, exactly what `cues.srt_text`
+gives). Both files are written atomically and nothing that exists is
+overwritten. The transcript is the folder transcript when the video is
+alone in its folder, else `<stem>.transcript.json`, so two videos never
+overwrite each other's transcript. (When more videos later join a folder
+whose folder transcript the bot wrote, the bot renames it to the
+`<stem>.transcript.json` of the video it names -- otherwise it would pass
+for the subtitles of them all. A transcript somebody else made is never
+touched.) A video that fails is remembered with its error and tried
+again at a later pass, three times at most; a replaced file (another size
+or time) starts afresh.
+
+**Settings** (environment; all optional):
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `SUBS_WATCH` | `<DRIVE>/_Outbox` (`/data/_Outbox`) | the folder of finished videos |
+| `SUBS_MODEL` | `auto` | `auto` = decided by the bench; any other value is used as the model (`small`, `large-v3`, ...) |
+| `SUBS_POLL_SEC` | `300` | seconds between passes |
+| `SUBS_OUTBOX` | the userbot's outbox | where `subs-ready.json` and `subs-bench.json` go |
+| `SUBS_SETTLE_SEC` | `120` | a file modified this recently is still being copied |
+
+`SUBS_OUTBOX` defaults by the userbot's own rule (`LOCAL_STATE_DIR`, else
+`AGGREGATOR_STATE_DIR`, else `<DRIVE>/bots/aggregator`, plus `outbox/`).
+On the NAS compose sets it to `/state-local/outbox` on the
+`aggregator-state` volume: nas-update relays every `<kind>.json` of that
+one directory (its `outbox_dir`) to the site.
+
+**The bench (once).** Before real work the bot learns what the NAS can
+do: the processor's name and core count, total and available memory, and
+then the shortest real video of the folder (by ffprobe among the smallest
+files) is transcribed with `small` and with `large-v3`. Each run records
+`duration_s` of the video, `seconds` spent and `ratio` (seconds per second
+of video). Safety, in this order:
+
+- a model is not loaded unless enough memory is available (1500 MB for
+  `small`, 4500 MB for `large-v3`); too little is recorded as
+  `skipped: memory (...)` with the numbers and not tried again;
+- a marker is written to the state file BEFORE a model starts and cleared
+  after; a marker found at start means the run was killed (out of memory,
+  a restart) -- recorded as `killed`, and that model is never tried again
+  on its own. The same marker guards each video of the work loop: a video
+  that takes the process down counts as one failed try;
+- the bot runs at the lowest priority (`nice 19`) on half the cores, with
+  8-bit weights (`int8`), one model in memory at a time.
+
+With `SUBS_MODEL=auto` the bot then works with `large-v3` when its ratio is
+at most 60 (a minute of video an hour at worst), else with `small` when it
+ran, else with nothing: it reports and waits. The choice and its reason
+are in the bench report -- nothing is decided silently. Reasons:
+`large-v3-ok`; `large-v3-slow`, `large-v3-memory`, `large-v3-killed`,
+`large-v3-error`, `large-v3-unmeasured` (small is used);
+`small-memory`, `small-killed`, `small-error` (nothing is used); `forced`
+(`SUBS_MODEL` names a model); `bench-pending`, `no-video`, `no-folder`
+(nothing measured yet); `low-memory` (a model is chosen but does not fit
+right now). A run that raised (say, the weights could not be fetched) is
+measured again at a later pass, three times at most.
+
+The bench and the failed videos live in `bots/_data/state/subs.json`.
+Delete that file to measure again; the videos already done are known by
+their subtitles, not by the state, and are not redone.
+
+**Where the files go, and how to read them on the site.** Two files in the
+outbox, each one JSON object with `"v": 1` and the file's time in
+`generated_at`. They are rewritten only when their meaning changes
+(nas-update resends a file whose meaning changed; `generated_at` is not
+part of it), so the free memory is read anew only together with a real
+change or once a day.
+
+- `subs-ready.json` (inbox kind `subs-ready`): the last texts, newest
+  first, 30 at most and 60000 characters at most (the oldest are left out
+  first). Per video: `key`, `path` inside the watched folder, `title` (the
+  file stem), `date`, `duration_s`, `model`, `language`, `quality`
+  (`ok` / `review` / `empty`), `flags`, `words`, `cues`
+  (`[start, end, "text"]`, 400 at most, then the flag `cut`), `at`. On the
+  site the `subtitles` command shows them as the `whisper-nas` source.
+- `subs-bench.json` (inbox kind `subs-bench`, read with the site's `inbox`
+  command): `watch`, `found`, `videos` / `missing` / `done`, `failed`
+  (ten at most), `cpu`, `cores`, `ram_mb`, `ram_free_mb`, `runs`, `chosen`,
+  `reason`. When the watched folder is not there the bot does not stay
+  silent: `found` is false, `dirs` holds the names (only names, 50 at
+  most) of the folders directly under the data root and `alike` those
+  with "outbox" in the name -- enough to set `SUBS_WATCH` from the site.
+  The bot keeps polling; the folder may appear.
+
+**Deploy notes.** The `subs` service of `docker-compose.yml` mounts `/data`
+and the `aggregator-state` volume (for `outbox/` alone), `mem_limit: 5g`,
+no `cpus:`. faster-whisper is the `stt` extra of `pyproject.toml`, baked
+into the one image; the weights are fetched at first use into `HF_HOME`
+(the CACHE on `/data`), so the first start needs the internet. nas-update
+relays a file only under the size it knows for the kind: `subs-ready`
+needs its own entry in nas-update's `OUTBOX_LIMITS` (64000 characters, as
+on the site); `subs-bench` fits the common 16000. A file over the limit
+stays on the NAS and nas-update names the reason in its report.
 
 ## print
 

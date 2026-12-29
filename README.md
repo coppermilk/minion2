@@ -78,6 +78,7 @@ login`).
 | props | streaming | scenario (pasted, or the weekly script) -> recommended props, split into what the `Pr*` library has vs. still needs |
 | donations | streaming | polls one or more donation platforms (Streamlabs + Revolut; `DONATION_PLATFORM` is a comma list, each on its own cursor) -> a Russian alert (who gave, how much, their question, linking that platform's tip page) posted to `DONATION_CHAT`; also a PUBLIC `/bed` command anyone can send to see who is "under the bed" (donors of the last 7 days), optionally auto-posted on a timer (`BED_BROADCAST_SEC`, `BED_CHAT`) |
 | wishlist | batch | daily snapshot of a public Amazon wishlist; an item gone since yesterday is treated as a gift -> its photo + a Russian thank-you to `WISHLIST_CHAT` (cron cadence, like week-clean) |
+| subs | watch daemon | every video in `SUBS_WATCH` (default `_Outbox/`) with no subtitles next to it -> Whisper -> `<video>.ru.srt` + the transcript JSON beside it; the text and a one-time measurement of the NAS go to the site through the outbox (`subs-ready`, `subs-bench`); details in [docs/BOTS.md](docs/BOTS.md#subs) |
 | print | streaming | PDF in `print/` -> spooler -> `print/_done/` (`PRINT_SPOOLER`: lp / SumatraPDF) |
 | kindle | outlier | Apps Script, `deploy/apps_script/` |
 
@@ -117,7 +118,8 @@ So `censor-blur`, `censor-black`, `restore`, `frames`, `fetch` and `fan-save`
 run as services (`svc-*`), and the `telegram` container is a thin router in
 front of them -- no torch, no IP. The rest are not file-processors coupled to
 Telegram, so they stay as they are: `inbox` (ingest), `moderator`/`props`
-(chat commands), `sort`/`batch` (folder watch + cron), `ollama` (local model).
+(chat commands), `sort`/`batch` (folder watch + cron), `subs` (folder watch +
+Whisper), `ollama` (local model).
 
 ## CI gates
 

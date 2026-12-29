@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from minions.svc.subs import cues as cutting
+from minions.bots.subs import cues as cutting
 
 FIXTURE = json.loads(
     (Path(__file__).parent / 'fixtures' / 'subs_whisper.json').read_text(

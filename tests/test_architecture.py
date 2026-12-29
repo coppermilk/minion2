@@ -46,6 +46,7 @@ VENDORS = {
     'facenet_pytorch': ('minions/svc/censor_black/step.py',),
     'google': ('minion_core/adapters/llm.py',),
     'telethon': ('minion_core/adapters/userchat.py',),
+    'faster_whisper': ('minion_core/adapters/whisper.py',),
 }
 """Each vendor and its sanctioned import sites (adapters only)."""
 
