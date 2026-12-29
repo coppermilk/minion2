@@ -29,12 +29,14 @@ ENV GIT_SHA=$GIT_SHA
 
 # Dependencies first, code second: a code-only change must not
 # re-download torch. This layer re-runs only when pyproject.toml
-# changes; the runtime extras are pinned here (dev stays out).
+# changes; the runtime extras are pinned here (dev stays out). `stt` is
+# the subs bot's faster-whisper (CTranslate2 on the CPU, no torch); its
+# model weights are fetched at first use into HF_HOME, not baked in.
 COPY pyproject.toml ./
 RUN python -c "\
 import tomllib; \
 p = tomllib.load(open('pyproject.toml', 'rb'))['project']; \
-extras = [x for k in ('ml', 'llm', 'links', 'tg') \
+extras = [x for k in ('ml', 'llm', 'links', 'tg', 'stt') \
           for x in p['optional-dependencies'][k]]; \
 print('\n'.join(p['dependencies'] + extras))" > /tmp/requirements.txt \
     && pip install --no-cache-dir \

@@ -11,7 +11,7 @@
 #
 # The remaining bots are not file-processors coupled to Telegram, so they
 # stay as they are: inbox (ingest, no IP), moderator/props (chat commands),
-# sort/batch (folder watch + cron).
+# sort/batch (folder watch + cron), subs (folder watch + Whisper).
 #
 # DRIVE_NAS points at the media tree on the host; .env holds secrets. print
 # and catch are NOT here: they live on the Windows machine.
@@ -163,6 +163,40 @@ services:
     command: python -m minions.bots.sort.main
     mem_limit: 4g
 
+  # subs: every finished video without subtitles gets them (site task 850).
+  # It watches SUBS_WATCH (default /data/_Outbox; set it in .env when the
+  # folder is named otherwise -- the bot reports the folders it does see),
+  # hears the speech with Whisper on the CPU and writes <video>.ru.srt plus
+  # the transcript JSON next to the video. Before real work it measures the
+  # NAS once (small, then large-v3 on the shortest video) and picks the
+  # model itself (SUBS_MODEL=auto); SUBS_MODEL=small|large-v3 forces one.
+  #
+  # The text and the measurement reach the site through the userbot's
+  # outbox: nas-update relays every <kind>.json of ONE directory (its
+  # `outbox_dir`, .../volumes/minion2_aggregator-state/_data/outbox), so the
+  # same named volume is mounted here and SUBS_OUTBOX points into it -- the
+  # path the userbot writes to (LOCAL_STATE_DIR=/state-local + outbox/).
+  #
+  # mem_limit bounds large-v3 (8-bit weights, about 3 GB); the bot itself
+  # refuses to load a model into too little free memory, and a model the
+  # kernel killed mid-run is never tried again on its own. NO `cpus:` cap --
+  # see the note on the userbot below (this kernel has no CPU CFS quota);
+  # the bot runs at the lowest priority on half the cores instead. Model
+  # weights are fetched once into HF_HOME (the CACHE on /data), so the first
+  # start needs the internet. `restart: unless-stopped` is the anchor's.
+  subs:
+    <<: *minion
+    environment:
+      <<: *minion-env
+      SUBS_OUTBOX: /state-local/outbox
+    # A service-level volumes: replaces the anchor's list, so the /data
+    # mount is re-listed (as in the userbot service).
+    volumes:
+      - ${DRIVE_NAS}:/data
+      - aggregator-state:/state-local
+    command: python -m minions.bots.subs.main
+    mem_limit: 5g
+
   moderator:
     <<: *minion
     environment:
@@ -298,5 +332,6 @@ volumes:
   # userbot live state, OFF the Cloud-Synced /data mount (see LOCAL_STATE_DIR
   # in the userbot service). A named volume lives under Synology's
   # /volume1/@docker/volumes, which Cloud Sync does not touch, and survives
-  # `compose down/up` (nas-update.sh runs `down` without -v).
+  # `compose down/up` (nas-update.sh runs `down` without -v). The subs bot
+  # mounts it too, for outbox/ alone: the one directory nas-update relays.
   aggregator-state:

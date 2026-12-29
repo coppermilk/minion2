@@ -35,6 +35,10 @@ links = ['yt-dlp']
 # The aggregator userbot (minions/userbot): a Telethon USER account is the
 # only kind that may send premium emoji. Baked into the one shared image.
 tg = ['telethon>=1.36,<2']
+# The subs bot (minions/bots/subs): speech -> words with times on the NAS's
+# CPU (CTranslate2, no torch). Imported lazily at one site
+# (minion_core/adapters/whisper.py), so the suite runs without it.
+stt = ['faster-whisper>=1.0']
 dev = [
     'pytest>=8',
     'ruff>=0.8',
@@ -169,6 +173,9 @@ module = [
     # so the unchecked surface is that file's vendor calls -- everything
     # above it deals in this project's own value types.
     'telethon.*',
+    # faster-whisper: one import site (minion_core/adapters/whisper.py),
+    # a runtime-only extra (`stt`) the kernel gate does not install.
+    'faster_whisper.*',
 ]
 ignore_missing_imports = true
 

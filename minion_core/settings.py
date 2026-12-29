@@ -210,6 +210,15 @@ def _abs(name: str, raw: str) -> Path:
     return Path(raw)
 
 
+def absolute(name: str, raw: str) -> Path:
+    """Return a bot's own path setting; relative is refused (REQ-CFG-001).
+
+    For the tunables a bot reads from the mapping itself (they are not
+    ``Settings`` fields): the same two-flavor rule as every path here.
+    """
+    return _abs(name, raw)
+
+
 def _csv(raw: str) -> tuple[str, ...]:
     """Split a comma-separated value list."""
     return tuple(part.strip() for part in raw.split(',') if part.strip())
