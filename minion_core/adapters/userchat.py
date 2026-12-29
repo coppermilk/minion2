@@ -51,7 +51,10 @@ from typing import Any
 from minion_core.pace import Gate
 from minion_core.pace import Lane
 from minion_core.pace import Pace
+from minion_core.richtext import BLOCKQUOTE
+from minion_core.richtext import BOLD
 from minion_core.richtext import EMOJI
+from minion_core.richtext import ITALIC
 from minion_core.richtext import LINK
 from minion_core.richtext import UNDERLINE
 from minion_core.richtext import Span
@@ -255,6 +258,14 @@ class Text:
     schedule: datetime | None = None
 
 
+def _media_sign(media: object) -> str:
+    """Return a stable mark of a message's picture or file; '' for none."""
+    if media is None:
+        return ''
+    inner = getattr(media, 'photo', None) or getattr(media, 'document', None)
+    return f'{type(media).__name__}:{getattr(inner, "id", "")}'
+
+
 @dataclass(frozen=True)
 class Queued:
     """One message of a chat's scheduled queue."""
@@ -263,6 +274,7 @@ class Queued:
     at: float  # the hour it goes out (epoch)
     text: str
     grouped_id: int = 0  # an album's number; 0 = a single message
+    media: str = ''  # what the message carries (kind and id); '' = text only
 
 
 @dataclass(frozen=True)
@@ -954,6 +966,7 @@ class Account:
                 epoch(getattr(raw, 'date', None)),
                 str(getattr(raw, 'message', '') or ''),
                 int(getattr(raw, 'grouped_id', 0) or 0),
+                _media_sign(getattr(raw, 'media', None)),
             )
             for raw in getattr(got, 'messages', None) or ()
         ]
@@ -1178,10 +1191,18 @@ def entities(text: str, spans: Sequence[Span]) -> list[object]:
     message whose colored glyph sits on the wrong letter -- so the
     arithmetic lives here once, under a test that pins the offsets.
     """
+    from telethon.tl.types import MessageEntityBlockquote
+    from telethon.tl.types import MessageEntityBold
     from telethon.tl.types import MessageEntityCustomEmoji
+    from telethon.tl.types import MessageEntityItalic
     from telethon.tl.types import MessageEntityTextUrl
     from telethon.tl.types import MessageEntityUnderline
 
+    styles = {
+        ITALIC: MessageEntityItalic,
+        BOLD: MessageEntityBold,
+        BLOCKQUOTE: MessageEntityBlockquote,
+    }
     out: list[object] = []
     for span in spans:
         at = _units(text[: span.at])
@@ -1196,6 +1217,8 @@ def entities(text: str, spans: Sequence[Span]) -> list[object]:
             out.append(
                 MessageEntityTextUrl(offset=at, length=size, url=span.ref)
             )
+        elif span.kind in styles:
+            out.append(styles[span.kind](offset=at, length=size))
         else:
             out.append(MessageEntityUnderline(offset=at, length=size))
     return out

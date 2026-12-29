@@ -13,7 +13,9 @@ a post withdrawn there deletes it, and a post whose hour has come is left
 alone: it is out, or on its way, and is never touched.
 
 What the owner did by hand in Telegram is never written over silently:
-the difference is reported (``Drift``) and that post waits for a decision.
+the difference is reported (``Drift``, labelled as edited in Telegram) and
+that post is never touched again by this bot: no edit, no delete, no new
+placement, not even when the site withdraws it (daetotyoma.com task 844).
 """
 
 from __future__ import annotations
@@ -33,6 +35,8 @@ HORIZON_SEC = 365 * 86400.0
 LEAD_SEC = 300.0
 # Seconds apart before a queued time counts as changed.
 TIME_TOLERANCE_SEC = 1.0
+# The mark a drifted post carries in the report for the site.
+LABEL = 'edited_in_telegram'
 
 
 @dataclass(frozen=True)
@@ -45,6 +49,7 @@ class Tracked:
     at: float  # the queued hour (epoch)
     text: str  # the plain text as sent
     media: str  # digest of what the post carries besides text
+    seen: str = ''  # the queue's own mark of that media when we queued it
 
 
 @dataclass(frozen=True)
@@ -54,6 +59,8 @@ class Queued:
     msg_id: int
     at: float
     text: str
+    media: str = ''  # the queue's mark of the picture or file; '' = none
+    group: int = 0  # an album's number; 0 = a single message
 
 
 @dataclass(frozen=True)
@@ -61,8 +68,10 @@ class Drift:
     """A difference between what we queued and what Telegram holds."""
 
     key: str
-    kind: str  # 'missing' | 'time' | 'text'
+    kind: str  # 'missing' | 'time' | 'text' | 'caption' | 'media' | 'album'
     detail: str = ''
+    # What the site shows next to the post; the owner's hand won over ours.
+    label: str = LABEL
 
 
 @dataclass
@@ -90,9 +99,26 @@ def drift_of(tracked: Tracked, queue: dict[int, Queued]) -> Drift | None:
         return Drift(tracked.key, 'missing')
     if abs(first.at - tracked.at) > TIME_TOLERANCE_SEC:
         return Drift(tracked.key, 'time', f'{first.at:.0f}')
+    kind = _content_drift(tracked, first, queue)
+    return Drift(tracked.key, kind) if kind else None
+
+
+def _content_drift(
+    tracked: Tracked, first: Queued, queue: dict[int, Queued]
+) -> str:
+    """Name what changed in the message itself; '' when nothing did."""
     if first.text != tracked.text:
-        return Drift(tracked.key, 'text')
-    return None
+        return 'caption' if tracked.seen else 'text'
+    if tracked.seen and first.media != tracked.seen:
+        return 'media'
+    frames = {
+        i for i, q in queue.items() if first.group and q.group == first.group
+    }
+    if (frames or set(tracked.ids) - {tracked.ids[0]}) and frames != set(
+        tracked.ids
+    ):
+        return 'album'
+    return ''
 
 
 @dataclass(frozen=True)
@@ -145,11 +171,11 @@ class _Planner:
 
     def _live(self, held: Tracked, post: SitePost | None) -> None:
         """Decide a queued post whose hour is still ahead."""
-        if post is None:
+        if (seen := drift_of(held, self.inputs.queue)) is not None:
+            self.out.drift.append(seen)  # the owner's hand: reported only
+        elif post is None:
             if held.key not in {p.key for p in self.inputs.due}:
                 self.out.delete.append(held)  # withdrawn or sent for edit
-        elif (seen := drift_of(held, self.inputs.queue)) is not None:
-            self.out.drift.append(seen)  # the owner's hand: reported only
         else:
             self._change(post, held)
 
