@@ -87,6 +87,8 @@ from minions.userbot.glue.comments import CommentCounter
 from minions.userbot.glue.comments import CounterDeps
 from minions.userbot.glue.comod import Cabinet
 from minions.userbot.glue.comod import CabinetDeps
+from minions.userbot.glue.dmreplies import DmReplies
+from minions.userbot.glue.dmreplies import ReplyDeps
 from minions.userbot.glue.draftfiles import DraftFiles
 from minions.userbot.glue.draftfiles import FileDeps
 from minions.userbot.glue.drafts import DraftDeps
@@ -170,6 +172,7 @@ class Userbot:
         self.tgedit_task: asyncio.Task[None] | None = None
         self.grid_task: asyncio.Task[None] | None = None
         self.comments_task: asyncio.Task[None] | None = None
+        self.dm_replies_task: asyncio.Task[None] | None = None
         self.drafts_task: asyncio.Task[None] | None = None
         self.draft_files_task: asyncio.Task[None] | None = None
         self.history_task: asyncio.Task[None] | None = None
@@ -463,6 +466,16 @@ class Userbot:
             CounterDeps(
                 account=self.account,
                 channel=lambda: self.live_targets()[0],
+                outbox=pdir / OUTBOX_DIR,
+            )
+        )
+        # DM replies: what the addressees of the site's tg_dm answered,
+        # written to the outbox for the site. Read-only; reads only the
+        # chats the tg-edit journal shows a dm to.
+        self.dm_replies = DmReplies(
+            ReplyDeps(
+                account=self.account,
+                journal=pdir / TGEDIT_JOURNAL,
                 outbox=pdir / OUTBOX_DIR,
             )
         )
