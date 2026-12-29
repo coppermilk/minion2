@@ -164,14 +164,14 @@ def _snapshot(*roots: Path) -> dict[str, tuple[bytes, int]]:
 def test_settings_defaults(tmp_path: Path) -> None:
     """The watched folder, the model, the poll and the outbox by default."""
     cfg = subs.load_subs({'DRIVE': str(tmp_path)})
-    assert cfg.watch == tmp_path / '_Outbox'
+    assert cfg.watch == tmp_path / '_outbox'
     assert cfg.model == bench.AUTO
     assert cfg.poll_sec == subs.POLL_SEC
     assert cfg.settle_sec == rules.SETTLE_SEC
     assert cfg.outbox == tmp_path / 'bots' / 'aggregator' / 'outbox'
     assert cfg.state == tmp_path / 'bots' / '_data' / 'state' / 'subs.json'
     assert subs.load_subs({'DRIVE': '/data'}).watch.as_posix() == (
-        '/data/_Outbox'
+        '/data/_outbox'
     )
 
 

@@ -4,7 +4,7 @@
 
     python -m minions.bots.subs.main
 
-A daemon over one watched folder (``SUBS_WATCH``, ``<DRIVE>/_Outbox`` by
+A daemon over one watched folder (``SUBS_WATCH``, ``<DRIVE>/_outbox`` by
 default). Each pass it lists the folder and, for every video with no
 subtitles next to it (``rules``), the oldest first and one at a time:
 Whisper hears the speech, the site's cutting rules (``cues``) cut it, and
@@ -60,8 +60,9 @@ BOT = 'subs'
 
 _LOG = logging.getLogger(BOT)
 
-WATCH_DIR = '_Outbox'
-"""The watched folder under ``DRIVE`` when ``SUBS_WATCH`` is not set."""
+WATCH_DIR = '_outbox'
+"""The watched folder under ``DRIVE`` when ``SUBS_WATCH`` is not set: the name
+it has on the NAS (the bot's first report named the folders it saw)."""
 OUTBOX_HOME = 'aggregator'
 """The bot whose state dir holds the outbox (the userbot's service dir)."""
 OUTBOX_DIR = 'outbox'
