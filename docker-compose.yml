@@ -164,7 +164,7 @@ services:
     mem_limit: 4g
 
   # subs: every finished video without subtitles gets them (site task 850).
-  # It watches SUBS_WATCH (default /data/_Outbox; set it in .env when the
+  # It watches SUBS_WATCH (default /data/_outbox; set it in .env when the
   # folder is named otherwise -- the bot reports the folders it does see),
   # hears the speech with Whisper on the CPU and writes <video>.ru.srt plus
   # the transcript JSON next to the video. Before real work it measures the

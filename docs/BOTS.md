@@ -268,7 +268,7 @@ or time) starts afresh.
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `SUBS_WATCH` | `<DRIVE>/_Outbox` (`/data/_Outbox`) | the folder of finished videos |
+| `SUBS_WATCH` | `<DRIVE>/_outbox` (`/data/_outbox`) | the folder of finished videos |
 | `SUBS_MODEL` | `auto` | `auto` = decided by the bench; any other value is used as the model (`small`, `large-v3`, ...) |
 | `SUBS_POLL_SEC` | `300` | seconds between passes |
 | `SUBS_OUTBOX` | the userbot's outbox | where `subs-ready.json` and `subs-bench.json` go |
