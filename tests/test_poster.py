@@ -231,6 +231,18 @@ def test_italic_and_bold_words_become_spans_beside_emoji_and_link() -> None:
     ]
 
 
+def test_a_blockquote_becomes_one_span_beside_the_other_tags() -> None:
+    """``<blockquote>`` gives a quote run; no tag in the text."""
+    message = siteposts.message_of(
+        'so, <b>loud</b>?\n<blockquote>what now &amp; why</blockquote>'
+    )
+    assert message.text == 'so, loud?\nwhat now & why'
+    assert list(message.spans) == [
+        richtext.Span(richtext.BOLD, 4, 4),
+        richtext.Span(richtext.BLOCKQUOTE, 10, 14),
+    ]
+
+
 def test_text_without_style_tags_is_read_as_before() -> None:
     """A post with no ``<i>`` or ``<b>`` carries no style span."""
     message = siteposts.message_of('plain words')
@@ -243,6 +255,11 @@ def test_text_without_style_tags_is_read_as_before() -> None:
     [
         '<u>under</u>',
         '<b><i>both</i></b>',
+        '<blockquote>a</blockquote> <blockquote>b</blockquote>',
+        '<blockquote><i>a</i></blockquote>',
+        '<i><blockquote>a</blockquote></i>',
+        '<blockquote></blockquote>',
+        '<blockquote>open',
         '<b></b>',
         '<b>open',
         'a < b',

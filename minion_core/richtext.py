@@ -23,6 +23,7 @@ LINK = 'link'
 UNDERLINE = 'underline'
 ITALIC = 'italic'
 BOLD = 'bold'
+BLOCKQUOTE = 'blockquote'
 """The kinds of run a message can carry."""
 
 
