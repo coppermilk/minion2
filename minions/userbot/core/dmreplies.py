@@ -31,7 +31,7 @@ BODY_VERSION = 1
 # OUTBOX_LIMIT: a body past the byte limit is never relayed at all.
 TEXT_CHARS = 1000
 REPLIES_MAX = 100
-BODY_LIMIT = 64000
+BODY_LIMIT = 16000
 # Messages read per addressee chat, newest first.
 READ_PER_CHAT = 20
 # One addressee costs one read; the journal may name many over the years.
