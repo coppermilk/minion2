@@ -1,12 +1,13 @@
 # Copyright (C) 2026 Artem Herych. All rights reserved.
 # Proprietary -- no use without the author's prior approval.
-"""Write the addressees' replies to the outbox, on a timer.
+"""Write the addressees' chats to the outbox, on a timer.
 
 The Telethon side of ``core/dmreplies``: every ``READ_SEC`` it reads the
-chats of the @usernames the tg-edit journal shows a ``dm`` to, and rewrites
-``outbox/tg-dm-replies.json``. A chat that cannot be read keeps its rows
-from the last file, so one bad chat neither freezes the others nor tells
-the site a reply was deleted. No other private chat is ever read.
+chats of the @usernames the tg-edit journal shows a ``dm`` to -- both
+sides of each -- and rewrites ``outbox/tg-dm-replies.json``. A chat that
+cannot be read keeps its rows from the last file, so one bad chat neither
+freezes the others nor tells the site a message was deleted. No other
+private chat is ever read.
 """
 
 from __future__ import annotations
@@ -68,20 +69,27 @@ class DmReplies:
         if not names:
             return False
         path = self.deps.outbox / dmreplies.OUTBOX_FILE
-        last = _last_rows(path)
+        last, was_cut = _last_file(path)
         rows: list[dict[str, object]] = []
+        full: list[str] = []
         for name in names:
             read = await self._chat(name)
             if read is None:
                 log.warning('dmreplies: chat of %s unreadable; kept', name)
-                rows += [r for r in last if r.get('from') == name]
+                rows += [r for r in last if dmreplies.chat_of(r) == name]
+                full += [name] if name in was_cut else []
             else:
-                rows += read
-        body = dmreplies.body(rows, now)
+                rows += read.rows
+                full += [name] if read.full else []
+        body = dmreplies.body(rows, now, full)
         if path.exists() and _same(path, body):
             return False
         atomic_write(path, json.dumps(body, indent=1).encode())
-        log.info('dmreplies: %d repl(ies) written', len(body['replies']))  # type: ignore[arg-type]
+        log.info(
+            'dmreplies: %d repl(ies) and %d of ours written',
+            len(body['replies']),  # type: ignore[arg-type]
+            len(body['sent']),  # type: ignore[arg-type]
+        )
         return True
 
     def _names(self) -> list[str]:
@@ -92,23 +100,41 @@ class DmReplies:
             return []
         return dmreplies.addressees(lines)
 
-    async def _chat(self, name: str) -> list[dict[str, object]] | None:
-        """One chat's incoming messages, or None when it cannot be read."""
+    async def _chat(self, name: str) -> _Read | None:
+        """One chat's messages, both sides, or None when it cannot be read."""
         got = await self.deps.account.history(
             name, userchat.Slice(limit=dmreplies.READ_PER_CHAT)
         )
         if not got:
             return None
-        return [e for m in got if (e := dmreplies.entry(name, m))]
+        rows = [e for m in got if (e := dmreplies.entry(name, m))]
+        return _Read(rows=rows, full=len(got) >= dmreplies.READ_PER_CHAT)
 
 
-def _last_rows(path: Path) -> list[dict[str, object]]:
-    """Rows of the last file; [] when it cannot be read."""
+@dataclass(frozen=True)
+class _Read:
+    """What one read of a chat gave: its rows, and whether it was full."""
+
+    rows: list[dict[str, object]]
+    full: bool
+
+
+def _last_file(path: Path) -> tuple[list[dict[str, object]], set[str]]:
+    """Rows of the last file, both sides, and its cut chats.
+
+    ([], set()) when the file cannot be read. A file written before the
+    chats were read whole has no ``sent``: its replies are all there is.
+    """
     try:
-        rows = json.loads(path.read_text(encoding='utf-8'))['replies']
-    except (OSError, ValueError, KeyError, TypeError):
-        return []
-    return [r for r in rows if isinstance(r, dict)]
+        old = json.loads(path.read_text(encoding='utf-8'))
+        rows = [*old['replies'], *old.get('sent', [])]
+        cut = old.get('cut', [])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return [], set()
+    return (
+        [r for r in rows if isinstance(r, dict)],
+        {c for c in cut if isinstance(c, str)},
+    )
 
 
 def _same(path: Path, body: dict[str, object]) -> bool:
@@ -117,8 +143,6 @@ def _same(path: Path, body: dict[str, object]) -> bool:
         old = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return False
-    return (
-        isinstance(old, dict)
-        and old.get('v') == body['v']
-        and old.get('replies') == body['replies']
+    return isinstance(old, dict) and all(
+        old.get(key) == body[key] for key in ('v', 'replies', 'sent', 'cut')
     )
