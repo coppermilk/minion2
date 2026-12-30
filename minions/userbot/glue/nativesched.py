@@ -89,12 +89,7 @@ class NativeSchedule:
                 [p for p in scheduled if p.key in run.messages],
                 due,
                 run.held,
-                {
-                    q.msg_id: nativesched.Queued(
-                        q.msg_id, q.at, q.text, q.media, q.grouped_id
-                    )
-                    for q in queue
-                },
+                {q.msg_id: _core(q) for q in queue},
                 {k: m.text for k, m in run.messages.items()},
                 now,
             )
@@ -104,9 +99,16 @@ class NativeSchedule:
         await self._report(run, decided.drift, now)
 
     async def _apply(self, decided: nativesched.Plan, run: _Run) -> None:
-        """Do what the plan says: forget, delete, replace, edit, place."""
+        """Do what the plan says, forgetting and adopting first."""
         for gone in decided.forget:
             run.held.pop(gone.key, None)
+        for ours in decided.adopt:
+            run.held[ours.key] = ours
+            log.info(
+                'native schedule: %s already says what the site wants; '
+                'the register caught up',
+                ours.key,
+            )
         wanted = [*decided.place, *await self._remove(decided, run)]
         await self._edits(decided, run)
         for post in wanted:
@@ -115,11 +117,37 @@ class NativeSchedule:
                 run.held[post.key] = placed
 
     async def _edits(self, decided: nativesched.Plan, run: _Run) -> None:
-        """Edit the queued messages whose text or hour changed."""
-        for post, old in decided.edit:
-            changed = await self._edit(post, old, run)
-            if changed is not None:
-                run.held[post.key] = changed
+        """Edit the queued messages whose text or hour changed.
+
+        The queue is the judge of an edit, not the request's answer: it is
+        read again once and each edit counts when its message now says what
+        was sent. Only when the queue cannot be read does the answer decide.
+        """
+        sent = [
+            (await self._edit(post, old, run), old)
+            for post, old in decided.edit
+        ]
+        if not sent:
+            return
+        queue = await self.deps.account.queued(run.target)
+        now = None if queue is None else {q.msg_id: _core(q) for q in queue}
+        for (wanted, answer), old in sent:
+            took = (
+                answer
+                if now is None
+                else nativesched.stands(
+                    now.get(old.ids[0]), wanted.text, wanted.at
+                )
+            )
+            if took:
+                run.held[wanted.key] = wanted
+                log.info(
+                    'native schedule: %s edited, now %s',
+                    wanted.key,
+                    datetime.fromtimestamp(wanted.at, UTC),
+                )
+            else:
+                log.warning('native schedule: %s was not edited', wanted.key)
 
     async def _remove(
         self, decided: nativesched.Plan, run: _Run
@@ -182,18 +210,20 @@ class NativeSchedule:
 
     async def _edit(
         self, post: SitePost, old: Tracked, run: _Run
-    ) -> Tracked | None:
-        """Change a queued message's text and hour; None when it failed."""
+    ) -> tuple[Tracked, bool]:
+        """Send one edit; return what the register would hold, and the answer.
+
+        The answer only says Telegram raised nothing; ``_edits`` confirms
+        the outcome against the queue.
+        """
         when = datetime.fromtimestamp(post.publish_at or 0.0, UTC)
         message = run.messages[post.key]
         text = userchat.Text(message.text, message.spans, schedule=when)
-        if not await self.deps.account.edit_scheduled(
+        took = await self.deps.account.edit_scheduled(
             run.target, old.ids[0], text
-        ):
-            log.warning('native schedule: %s was not edited', post.key)
-            return None
-        log.info('native schedule: %s edited, now %s', post.key, when)
-        return replace(old, at=post.publish_at or 0.0, text=message.text)
+        )
+        wanted = replace(old, at=post.publish_at or 0.0, text=message.text)
+        return wanted, took
 
     async def _delete(self, old: Tracked) -> bool:
         """Take a queued post back out of Telegram, unsent; free its mark."""
@@ -244,6 +274,7 @@ class NativeSchedule:
             return
         queue = await self.deps.account.queued(run.target) or []
         ours = {i for t in run.held.values() for i in t.ids}
+        standing = {q.msg_id: q.text for q in queue}
         body = {
             'v': REPORT_VERSION,
             'generated_at': datetime.fromtimestamp(now, UTC).isoformat(),
@@ -253,6 +284,8 @@ class NativeSchedule:
                     'msg_id': t.ids[0],
                     'at': datetime.fromtimestamp(t.at, UTC).isoformat(),
                     'head': t.text[:HEAD_CHARS],
+                    # what Telegram holds now; '' = not in the queue
+                    'queue_head': standing.get(t.ids[0], '')[:HEAD_CHARS],
                 }
                 for t in sorted(run.held.values(), key=lambda t: t.at)[
                     :REPORT_MAX
@@ -264,6 +297,7 @@ class NativeSchedule:
                     'kind': d.kind,
                     'detail': d.detail,
                     'label': d.label,
+                    **({'withdrawn': True} if d.withdrawn else {}),
                 }
                 for d in drift[:REPORT_MAX]
             ],
@@ -282,6 +316,11 @@ class _Run:
     target: int
     held: dict[str, Tracked]
     messages: dict[str, PremiumMessage]
+
+
+def _core(q: userchat.Queued) -> nativesched.Queued:
+    """Return the adapter's queued message as the decisions read it."""
+    return nativesched.Queued(q.msg_id, q.at, q.text, q.media, q.grouped_id)
 
 
 def _messages(posts: list[SitePost]) -> dict[str, PremiumMessage]:

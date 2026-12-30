@@ -235,10 +235,21 @@ has not handled yet, oldest approval first, with `cover` as the photo
   when its hour comes. A text or hour edited on the site is an
   `edit_message`; a changed picture is a delete and a new queue entry; a
   post withdrawn on the site is deleted unsent; a post whose hour has come
-  is never touched. What the owner changed or deleted by hand in Telegram
+  is never touched. The queue is the judge of an edit, not the request's
+  answer (Telethon returns no message for an edit of a scheduled one): the
+  queue is read again and the register takes the new text only when the
+  message says it. What the owner changed or deleted by hand in Telegram
   is not written over: it is reported as `drift` in `outbox/tg-scheduled.json`
   (kind `tg-scheduled` on the site), together with the queue (`items`)
-  and the number of messages in it that are not ours (`foreign`). A refused
+  and the number of messages in it that are not ours (`foreign`). A
+  difference is the owner's only while the queue also differs from what
+  the site wants now: a message that already says the site's text at the
+  site's hour is ours, the register adopts it and no drift is reported.
+  Each item carries `head` (the first 60 characters the register holds)
+  and `queue_head` (the same of what Telegram holds; empty when the
+  message is not in the queue). A drifted post the site withdrew stays
+  queued (the owner's hand is not ours to delete) and its drift entry
+  carries `withdrawn: true`, so the site can warn of a double. A refused
   queueing (queue full, hour too far) leaves no mark: the site's clock
   still publishes the post. Register: `native-scheduled.json` in the
   poster's directory. Rollback: set the flag to `false` (queued posts stay

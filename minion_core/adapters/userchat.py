@@ -975,14 +975,21 @@ class Account:
         """Change a queued message's text and hour (``text.schedule``).
 
         Its media stays; a different picture is a new message.
+
+        True when Telegram raised nothing. The message Telethon returns
+        says nothing here: for a scheduled message the answer carries
+        ``UpdateNewScheduledMessage``, which ``edit_message`` cannot map to
+        the request (no ``random_id``), so it returns None for an edit that
+        took. A caller that must know the outcome reads the queue again.
         """
         kwargs = _send_kwargs(text)
         kwargs.pop('reply_to', None)
-        got = await self._call(
-            WRITE,
-            self.client.edit_message(chat, msg_id, text.body, **kwargs),
-        )
-        return got is not None
+
+        async def edit() -> bool:
+            await self.client.edit_message(chat, msg_id, text.body, **kwargs)
+            return True
+
+        return await self._call(WRITE, edit()) is True
 
     async def app_config(self) -> dict[str, object] | None:
         """Return Telegram's client configuration; None when unreadable."""
