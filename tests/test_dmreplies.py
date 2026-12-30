@@ -133,6 +133,18 @@ def test_body_past_the_limit_drops_the_oldest_and_leaves_no_hole() -> None:
     assert got['cut'] == [LUCY]
 
 
+def test_every_chat_keeps_its_last_message_when_room_is_short() -> None:
+    """An old chat is not pushed out whole by a busy new one."""
+    old = {'from': '@old_chat', 'id': 1, 'at': '2025-11-01T07:00:00Z'}
+    rows = [{**old, 'text': 'still waiting'}]
+    rows += _talk(40, 'y' * dmreplies.TEXT_CHARS)
+    got = dmreplies.body(rows, NOW)
+    assert [r['text'] for r in got['replies'] if r['from'] == '@old_chat'] == [  # type: ignore[attr-defined]
+        'still waiting'
+    ]
+    assert got['cut'] == [LUCY]
+
+
 def _reader(
     tmp_path: Path,
     chats: dict[str, list[userchat.Msg]],

@@ -108,6 +108,23 @@ def _newest_first(
     )
 
 
+def _last_words_first(
+    rows: Iterable[dict[str, object]],
+) -> list[dict[str, object]]:
+    """Order rows so the last message of every chat comes before the rest.
+
+    Who wrote last is what the site needs of every chat, so those rows
+    take their room first; the others follow, newest first.
+    """
+    heads: list[dict[str, object]] = []
+    rest: list[dict[str, object]] = []
+    seen: set[str] = set()
+    for row in _newest_first(rows):
+        (rest if chat_of(row) in seen else heads).append(row)
+        seen.add(chat_of(row))
+    return heads + rest
+
+
 def body(
     rows: Sequence[dict[str, object]],
     now: float,
@@ -117,8 +134,9 @@ def body(
 
     ``replies`` holds the addressees' rows and ``sent`` ours. ``cut``
     names the chats that are not whole: one whose read was full
-    (``full``), or one that lost a row to a limit here. Once a row is
-    left out no older one goes in, so no chat shows a hole.
+    (``full``), or one that lost a row to a limit here. The last message
+    of every chat goes in first, then the rest newest first; once a row
+    is left out no later one goes in, so no chat shows a hole.
     """
     replies: list[dict[str, object]] = []
     sent: list[dict[str, object]] = []
@@ -134,7 +152,7 @@ def body(
     # free from the start, as if every chat were to be cut.
     room = BODY_LIMIT - _js_length(sorted({chat_of(r) for r in rows} | cut))
     closed = False
-    for row in _newest_first(rows):
+    for row in _last_words_first(rows):
         side, cap = (sent, SENT_MAX) if 'to' in row else (replies, REPLIES_MAX)
         if not closed and len(side) < cap:
             side.append(row)
