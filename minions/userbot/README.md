@@ -247,7 +247,12 @@ has not handled yet, oldest approval first, with `cover` as the photo
   site's hour is ours, the register adopts it and no drift is reported.
   Each item carries `head` (the first 60 characters the register holds)
   and `queue_head` (the same of what Telegram holds; empty when the
-  message is not in the queue). A drifted post the site withdrew stays
+  message is not in the queue), and `behind: true` while a post the site
+  plans is queued with other words or another hour than the site wants
+  (an edit that has not landed, or the owner's hand; the first characters
+  alone cannot show an edit further down). The report is cut to the site's
+  body limit (16000 characters): the farthest posts leave `items` first,
+  the queue itself is not touched. A drifted post the site withdrew stays
   queued (the owner's hand is not ours to delete) and its drift entry
   carries `withdrawn: true`, so the site can warn of a double. A refused
   queueing (queue full, hour too far) leaves no mark: the site's clock

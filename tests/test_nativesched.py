@@ -264,11 +264,41 @@ def test_an_edit_that_did_not_land_is_sent_again(tmp_path: Path) -> None:
     later = _edited_on_the_site(rig)
     (item,) = rig.report()['items']
     assert (item['head'], item['queue_head']) == ('hello', 'hello')
+    assert item['behind'] is True  # the site wants other words: not there yet
     rig.account.edit_lands = True
     rig.tick(_feed([], [_item(text='new', at=later)]), NOW + 1200)
     assert rig.account.calls == ['place', 'edit', 'edit']
     assert rig.account.queue[0].text == 'new'
     assert rig.report()['drift'] == []
+    assert 'behind' not in rig.report()['items'][0]
+
+
+def test_an_edit_below_the_first_line_shows_as_behind(tmp_path: Path) -> None:
+    """The head cannot show an edit further down; ``behind`` does."""
+    start = 'the same first words of a long post, sixty characters and more. '
+    rig = _Rig(tmp_path, account=_Account(edit_lands=False))
+    rig.tick(_feed([], [_item(text=start + 'old link')]))
+    rig.tick(_feed([], [_item(text=start + 'new link')]), NOW + 600)
+    (item,) = rig.report()['items']
+    assert item['head'] == item['queue_head'] == start[:60]
+    assert item['behind'] is True
+
+
+def test_a_long_queue_is_cut_to_the_sites_limit(tmp_path: Path) -> None:
+    """A report over the limit is never sent, so the farthest posts go."""
+    rig = _Rig(tmp_path)
+    words = 'w' * 80
+    many = [
+        _item(f'own-{i}', NOW + (2 + i) * DAY, text=f'{words} {i}')
+        for i in range(90)
+    ]
+    rig.tick(_feed([], many))
+    report = rig.report()
+    assert glue._js_length(report) <= glue.BODY_LIMIT
+    keys = [i['key'] for i in report['items']]
+    assert 0 < len(keys) < len(many)
+    assert keys == [f'own-{i}' for i in range(len(keys))]  # the nearest stay
+    assert len(rig.account.queue) == len(many)  # the queue itself is whole
 
 
 def test_an_unreadable_queue_leaves_the_edit_to_the_adapters_answer(
