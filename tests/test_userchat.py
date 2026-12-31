@@ -15,6 +15,8 @@ import ast
 import asyncio
 from dataclasses import dataclass
 from dataclasses import field
+from datetime import UTC
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -201,6 +203,31 @@ def test_a_failed_send_reports_zero() -> None:
     """A post that did not go out returns 0, so the caller can re-queue."""
     account = _account(send_message=lambda *a, **k: _boom())
     assert asyncio.run(account.send(CHAT, userchat.Text('x'))) == 0
+
+
+def _queued_edit(account: userchat.Account) -> bool:
+    """Edit one scheduled message through ``account``; return its answer."""
+    when = datetime(2027, 1, 6, 9, 12, tzinfo=UTC)
+    text = userchat.Text('new words', schedule=when)
+    return asyncio.run(account.edit_scheduled(CHAT, MSG, text))
+
+
+def test_a_scheduled_edit_without_a_returned_message_still_took() -> None:
+    """Telethon hands back None for an edit of a scheduled message.
+
+    The answer carries UpdateNewScheduledMessage, which edit_message
+    cannot map to a request without a random_id, so the edit that took
+    returns no message. Reading that as a failure left the register with
+    the old text, and the next pass took our own edit for the owner's.
+    """
+    account = _account(edit_message=lambda *a, **k: _answer(None))
+    assert _queued_edit(account) is True
+
+
+def test_a_scheduled_edit_that_raised_did_not_take() -> None:
+    """Only an error says the edit was refused."""
+    account = _account(edit_message=lambda *a, **k: _boom())
+    assert _queued_edit(account) is False
 
 
 def test_a_flood_widens_the_gate() -> None:

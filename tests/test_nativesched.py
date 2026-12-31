@@ -6,7 +6,9 @@ Site task 784. The pure decisions (``core/nativesched``) and the glue that
 acts on them (``glue/nativesched``) over a fake account: no Telegram here.
 What is pinned: the site stays the truth (edit, withdraw), a post that is
 out is never touched, what the owner changed by hand is reported and not
-written over, and nothing at all happens while the switch is off.
+written over, our own edit is never taken for the owner's (the queue is
+the judge of an edit, and a register that fell behind catches up), and
+nothing at all happens while the switch is off.
 """
 
 from __future__ import annotations
@@ -73,6 +75,11 @@ class _Account:
     queue: list[userchat.Queued] = field(default_factory=list)
     next_id: int = 500
     refuse_place: bool = False
+    # What ``edit_scheduled`` answers, and whether the edit reaches the queue.
+    edit_answer: bool = True
+    edit_lands: bool = True
+    # The queue cannot be read once an edit was sent.
+    dark_after_edit: bool = False
     calls: list[str] = field(default_factory=list)
 
     async def send_photo(
@@ -96,6 +103,8 @@ class _Account:
         return self.next_id
 
     async def queued(self, chat: int) -> list[userchat.Queued] | None:
+        if self.dark_after_edit and 'edit' in self.calls:
+            return None
         return list(self.queue)
 
     async def edit_scheduled(
@@ -104,13 +113,14 @@ class _Account:
         assert text.schedule is not None
         when = text.schedule
         self.calls.append('edit')
-        self.queue = [
-            replace(q, at=when.timestamp(), text=text.body)
-            if q.msg_id == msg_id
-            else q
-            for q in self.queue
-        ]
-        return True
+        if self.edit_lands:
+            self.queue = [
+                replace(q, at=when.timestamp(), text=text.body)
+                if q.msg_id == msg_id
+                else q
+                for q in self.queue
+            ]
+        return self.edit_answer
 
     async def delete_scheduled(
         self, ids: list[int], chat: int | str = 'me'
@@ -228,6 +238,128 @@ def test_an_edited_text_and_hour_edit_the_queued_message(
     (queued,) = rig.account.queue
     assert (queued.text, queued.at) == ('new', later)
     assert rig.account.calls == ['place', 'edit']
+
+
+def _edited_on_the_site(rig: _Rig) -> float:
+    """Queue a post, then let the site change its text and hour; the hour."""
+    rig.tick(_feed([], [_item()]))
+    later = NOW + 3 * DAY
+    rig.tick(_feed([], [_item(text='new', at=later)]), NOW + 600)
+    return later
+
+
+def test_an_edit_with_no_answer_is_read_off_the_queue(tmp_path: Path) -> None:
+    """The adapter could not say; the queue shows the edit took."""
+    rig = _Rig(tmp_path, account=_Account(edit_answer=False))
+    later = _edited_on_the_site(rig)
+    (item,) = rig.report()['items']
+    assert (item['head'], item['queue_head']) == ('new', 'new')
+    rig.tick(_feed([], [_item(text='new', at=later)]), NOW + 1200)
+    assert rig.account.calls == ['place', 'edit']  # not sent again
+    assert rig.report()['drift'] == []  # and not taken for the owner's hand
+
+
+def test_an_edit_that_did_not_land_is_sent_again(tmp_path: Path) -> None:
+    """A "yes" from the adapter is not enough while the queue says no."""
+    rig = _Rig(tmp_path, account=_Account(edit_lands=False))
+    later = _edited_on_the_site(rig)
+    (item,) = rig.report()['items']
+    assert (item['head'], item['queue_head']) == ('hello', 'hello')
+    assert item['behind'] is True  # the site wants other words: not there yet
+    rig.account.edit_lands = True
+    rig.tick(_feed([], [_item(text='new', at=later)]), NOW + 1200)
+    assert rig.account.calls == ['place', 'edit', 'edit']
+    assert rig.account.queue[0].text == 'new'
+    assert rig.report()['drift'] == []
+    assert 'behind' not in rig.report()['items'][0]
+
+
+def test_an_edit_below_the_first_line_shows_as_behind(tmp_path: Path) -> None:
+    """The head cannot show an edit further down; ``behind`` does."""
+    start = 'the same first words of a long post, sixty characters and more. '
+    rig = _Rig(tmp_path, account=_Account(edit_lands=False))
+    rig.tick(_feed([], [_item(text=start + 'old link')]))
+    rig.tick(_feed([], [_item(text=start + 'new link')]), NOW + 600)
+    (item,) = rig.report()['items']
+    assert item['head'] == item['queue_head'] == start[:60]
+    assert item['behind'] is True
+
+
+def test_a_long_queue_is_cut_to_the_sites_limit(tmp_path: Path) -> None:
+    """A report over the limit is never sent, so the farthest posts go."""
+    rig = _Rig(tmp_path)
+    words = 'w' * 80
+    many = [
+        _item(f'own-{i}', NOW + (2 + i) * DAY, text=f'{words} {i}')
+        for i in range(90)
+    ]
+    rig.tick(_feed([], many))
+    report = rig.report()
+    assert glue._js_length(report) <= glue.BODY_LIMIT
+    keys = [i['key'] for i in report['items']]
+    assert 0 < len(keys) < len(many)
+    assert keys == [f'own-{i}' for i in range(len(keys))]  # the nearest stay
+    assert len(rig.account.queue) == len(many)  # the queue itself is whole
+
+
+def test_an_unreadable_queue_leaves_the_edit_to_the_adapters_answer(
+    tmp_path: Path,
+) -> None:
+    """With no queue to judge by, the adapter's answer is all there is."""
+    rig = _Rig(tmp_path, account=_Account(dark_after_edit=True))
+    later = _edited_on_the_site(rig)
+    rig.account.dark_after_edit = False
+    rig.tick(_feed([], [_item(text='new', at=later)]), NOW + 1200)
+    assert rig.account.calls == ['place', 'edit']
+    assert rig.report()['drift'] == []
+
+
+def test_a_register_that_fell_behind_adopts_the_queue(tmp_path: Path) -> None:
+    """The queue already says the site's text and hour: that is ours.
+
+    The state an unanswered edit left behind (site task 844 froze such
+    posts): the register still holds the old text, the queue holds the
+    new one. No request is sent and nothing is reported.
+    """
+    rig = _Rig(tmp_path)
+    rig.tick(_feed([], [_item()]))
+    later = NOW + 3 * DAY
+    rig.account.queue = [
+        replace(q, text='new', at=later) for q in rig.account.queue
+    ]
+    rig.tick(_feed([], [_item(text='new', at=later)]), NOW + 600)
+    assert rig.account.calls == ['place']
+    assert rig.report()['drift'] == []
+    (item,) = rig.report()['items']
+    assert (item['head'], item['queue_head']) == ('new', 'new')
+    assert item['at'] == datetime.fromtimestamp(later, UTC).isoformat()
+
+
+def test_the_owners_words_are_still_his_when_the_site_wants_others(
+    tmp_path: Path,
+) -> None:
+    """A queue that differs from both the register and the site is drift."""
+    rig = _Rig(tmp_path)
+    _drifted(rig, text='my words')
+    rig.tick(_feed([], [_item()]), NOW + 600)  # the site still says hello
+    assert rig.account.calls == ['place']
+    (drift,) = rig.report()['drift']
+    assert (drift['kind'], drift['label']) == ('caption', 'edited_in_telegram')
+    assert 'withdrawn' not in drift
+    (item,) = rig.report()['items']
+    assert (item['head'], item['queue_head']) == ('hello', 'my words')
+
+
+def test_a_message_gone_from_the_queue_has_an_empty_queue_head(
+    tmp_path: Path,
+) -> None:
+    """The report says what Telegram holds, not what we remember."""
+    rig = _Rig(tmp_path)
+    rig.tick(_feed([], [_item()]))
+    rig.account.queue = []
+    rig.tick(_feed([], [_item()]), NOW + 600)
+    (item,) = rig.report()['items']
+    assert (item['head'], item['queue_head']) == ('hello', '')
 
 
 def test_a_withdrawn_post_leaves_the_queue_and_may_return(
@@ -468,7 +600,23 @@ def test_a_post_the_owner_edited_is_not_deleted_when_withdrawn(
     rig.tick(_feed([], []), NOW + 600)
     assert rig.account.calls == ['place']
     assert len(rig.account.queue) == 1
-    assert rig.report()['drift'][0]['label'] == 'edited_in_telegram'
+    (drift,) = rig.report()['drift']
+    assert drift['label'] == 'edited_in_telegram'
+    # the site learns its withdrawn post is still queued: a double ahead
+    assert drift['withdrawn'] is True
+
+
+def test_a_withdrawn_post_the_owner_deleted_is_not_left_queued(
+    tmp_path: Path,
+) -> None:
+    """Nothing is left in the queue, so nothing is marked as left there."""
+    rig = _Rig(tmp_path)
+    rig.tick(_feed([], [_item()]))
+    rig.account.queue = []
+    rig.tick(_feed([], []), NOW + 600)
+    (drift,) = rig.report()['drift']
+    assert drift['kind'] == 'missing'
+    assert 'withdrawn' not in drift
 
 
 def test_a_styled_post_is_queued_once_and_never_drifts(tmp_path: Path) -> None:

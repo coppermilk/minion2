@@ -44,8 +44,11 @@ STATE_FILE = 'native-scheduled.json'
 OUTBOX_FILE = 'tg-scheduled.json'
 REPORT_VERSION = 1
 HEAD_CHARS = 60
-# The site keeps this many entries of a report (the common body limit).
+# The site keeps this many entries of a report.
 REPORT_MAX = 100
+# The site's body limit, in JSON characters as JavaScript counts them; the
+# NAS sender checks the same number, and a longer report is not sent at all.
+BODY_LIMIT = 16000
 # Dedup mark of a post the poster must not publish itself: the same mark
 # the poster writes before a send, so a queued post is never sent twice.
 MARK_PREFIX = 'sitepost:'
@@ -83,18 +86,18 @@ class NativeSchedule:
         if queue is None:
             log.warning('native schedule: queue unreadable; nothing changed')
             return
-        run = _Run(targets[0], self._load(), _messages(scheduled))
+        run = _Run(
+            targets[0],
+            self._load(),
+            _messages(scheduled),
+            {p.key: p.publish_at for p in scheduled if p.publish_at},
+        )
         decided = nativesched.plan(
             nativesched.Inputs(
                 [p for p in scheduled if p.key in run.messages],
                 due,
                 run.held,
-                {
-                    q.msg_id: nativesched.Queued(
-                        q.msg_id, q.at, q.text, q.media, q.grouped_id
-                    )
-                    for q in queue
-                },
+                {q.msg_id: _core(q) for q in queue},
                 {k: m.text for k, m in run.messages.items()},
                 now,
             )
@@ -104,9 +107,16 @@ class NativeSchedule:
         await self._report(run, decided.drift, now)
 
     async def _apply(self, decided: nativesched.Plan, run: _Run) -> None:
-        """Do what the plan says: forget, delete, replace, edit, place."""
+        """Do what the plan says, forgetting and adopting first."""
         for gone in decided.forget:
             run.held.pop(gone.key, None)
+        for ours in decided.adopt:
+            run.held[ours.key] = ours
+            log.info(
+                'native schedule: %s already says what the site wants; '
+                'the register caught up',
+                ours.key,
+            )
         wanted = [*decided.place, *await self._remove(decided, run)]
         await self._edits(decided, run)
         for post in wanted:
@@ -115,11 +125,37 @@ class NativeSchedule:
                 run.held[post.key] = placed
 
     async def _edits(self, decided: nativesched.Plan, run: _Run) -> None:
-        """Edit the queued messages whose text or hour changed."""
-        for post, old in decided.edit:
-            changed = await self._edit(post, old, run)
-            if changed is not None:
-                run.held[post.key] = changed
+        """Edit the queued messages whose text or hour changed.
+
+        The queue is the judge of an edit, not the request's answer: it is
+        read again once and each edit counts when its message now says what
+        was sent. Only when the queue cannot be read does the answer decide.
+        """
+        sent = [
+            (await self._edit(post, old, run), old)
+            for post, old in decided.edit
+        ]
+        if not sent:
+            return
+        queue = await self.deps.account.queued(run.target)
+        now = None if queue is None else {q.msg_id: _core(q) for q in queue}
+        for (wanted, answer), old in sent:
+            took = (
+                answer
+                if now is None
+                else nativesched.stands(
+                    now.get(old.ids[0]), wanted.text, wanted.at
+                )
+            )
+            if took:
+                run.held[wanted.key] = wanted
+                log.info(
+                    'native schedule: %s edited, now %s',
+                    wanted.key,
+                    datetime.fromtimestamp(wanted.at, UTC),
+                )
+            else:
+                log.warning('native schedule: %s was not edited', wanted.key)
 
     async def _remove(
         self, decided: nativesched.Plan, run: _Run
@@ -182,18 +218,20 @@ class NativeSchedule:
 
     async def _edit(
         self, post: SitePost, old: Tracked, run: _Run
-    ) -> Tracked | None:
-        """Change a queued message's text and hour; None when it failed."""
+    ) -> tuple[Tracked, bool]:
+        """Send one edit; return what the register would hold, and the answer.
+
+        The answer only says Telegram raised nothing; ``_edits`` confirms
+        the outcome against the queue.
+        """
         when = datetime.fromtimestamp(post.publish_at or 0.0, UTC)
         message = run.messages[post.key]
         text = userchat.Text(message.text, message.spans, schedule=when)
-        if not await self.deps.account.edit_scheduled(
+        took = await self.deps.account.edit_scheduled(
             run.target, old.ids[0], text
-        ):
-            log.warning('native schedule: %s was not edited', post.key)
-            return None
-        log.info('native schedule: %s edited, now %s', post.key, when)
-        return replace(old, at=post.publish_at or 0.0, text=message.text)
+        )
+        wanted = replace(old, at=post.publish_at or 0.0, text=message.text)
+        return wanted, took
 
     async def _delete(self, old: Tracked) -> bool:
         """Take a queued post back out of Telegram, unsent; free its mark."""
@@ -244,34 +282,30 @@ class NativeSchedule:
             return
         queue = await self.deps.account.queued(run.target) or []
         ours = {i for t in run.held.values() for i in t.ids}
-        body = {
+        standing = {q.msg_id: _core(q) for q in queue}
+        items = [
+            _item(t, standing.get(t.ids[0]), run)
+            for t in sorted(run.held.values(), key=lambda t: t.at)[:REPORT_MAX]
+        ]
+        body: dict[str, object] = {
             'v': REPORT_VERSION,
             'generated_at': datetime.fromtimestamp(now, UTC).isoformat(),
-            'items': [
-                {
-                    'key': t.key,
-                    'msg_id': t.ids[0],
-                    'at': datetime.fromtimestamp(t.at, UTC).isoformat(),
-                    'head': t.text[:HEAD_CHARS],
-                }
-                for t in sorted(run.held.values(), key=lambda t: t.at)[
-                    :REPORT_MAX
-                ]
-            ],
             'drift': [
                 {
                     'key': d.key,
                     'kind': d.kind,
                     'detail': d.detail,
                     'label': d.label,
+                    **({'withdrawn': True} if d.withdrawn else {}),
                 }
                 for d in drift[:REPORT_MAX]
             ],
             'foreign': sum(1 for q in queue if q.msg_id not in ours),
         }
+        fitted = _fitted(body, items)
         atomic_write(
             self.deps.outbox / OUTBOX_FILE,
-            json.dumps(body, ensure_ascii=False, sort_keys=True).encode(),
+            json.dumps(fitted, ensure_ascii=False, sort_keys=True).encode(),
         )
 
 
@@ -282,6 +316,60 @@ class _Run:
     target: int
     held: dict[str, Tracked]
     messages: dict[str, PremiumMessage]
+    # key -> the hour the site wants now, for the posts the feed plans
+    hours: dict[str, float] = field(default_factory=dict)
+
+
+def _item(
+    held: Tracked, queued: nativesched.Queued | None, run: _Run
+) -> dict[str, object]:
+    """Return one post of the report: what we hold and what Telegram holds.
+
+    ``head`` is the register's text and ``queue_head`` the queue's ('' when
+    the message is not there). ``behind`` marks a post the site still plans
+    whose queued message does not say the site's text and hour: an edit
+    that has not landed, or the owner's hand. The first characters alone
+    cannot tell that, since an edit may change the text further down.
+    """
+    wanted = run.messages.get(held.key)
+    behind = (
+        wanted is not None
+        and held.key in run.hours
+        and not nativesched.stands(queued, wanted.text, run.hours[held.key])
+    )
+    return {
+        'key': held.key,
+        'msg_id': held.ids[0],
+        'at': datetime.fromtimestamp(held.at, UTC).isoformat(),
+        'head': held.text[:HEAD_CHARS],
+        'queue_head': queued.text[:HEAD_CHARS] if queued else '',
+        **({'behind': True} if behind else {}),
+    }
+
+
+def _fitted(
+    body: dict[str, object], items: list[dict[str, object]]
+) -> dict[str, object]:
+    """Return the report with as many ``items`` as the site's limit takes.
+
+    A report over the limit is not delivered at all, which would hide the
+    whole queue; the nearest hours matter first, so the farthest posts go.
+    """
+    kept = list(items)
+    while kept and _js_length({**body, 'items': kept}) > BODY_LIMIT:
+        kept.pop()
+    return {**body, 'items': kept}
+
+
+def _js_length(value: object) -> int:
+    """Length of the compact JSON as JavaScript counts it (UTF-16 units)."""
+    text = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+    return len(text.encode('utf-16-le')) // 2
+
+
+def _core(q: userchat.Queued) -> nativesched.Queued:
+    """Return the adapter's queued message as the decisions read it."""
+    return nativesched.Queued(q.msg_id, q.at, q.text, q.media, q.grouped_id)
 
 
 def _messages(posts: list[SitePost]) -> dict[str, PremiumMessage]:

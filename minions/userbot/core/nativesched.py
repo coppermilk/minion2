@@ -16,6 +16,14 @@ What the owner did by hand in Telegram is never written over silently:
 the difference is reported (``Drift``, labelled as edited in Telegram) and
 that post is never touched again by this bot: no edit, no delete, no new
 placement, not even when the site withdraws it (daetotyoma.com task 844).
+Such a withdrawn post is reported as ``withdrawn``: its message is still
+queued, and only the owner can take it out.
+
+A difference is the owner's only while the queue also differs from what
+the site wants now. A queued message that says the site's text at the
+site's hour is ours, whatever the register remembers: the register adopts
+it (``Plan.adopt``) and nothing is reported. That is how an edit of ours
+whose outcome we never learned stops looking like the owner's hand.
 """
 
 from __future__ import annotations
@@ -23,6 +31,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -72,6 +81,8 @@ class Drift:
     detail: str = ''
     # What the site shows next to the post; the owner's hand won over ours.
     label: str = LABEL
+    # The site no longer plans the post, yet its message is still queued.
+    withdrawn: bool = False
 
 
 @dataclass
@@ -83,6 +94,9 @@ class Plan:
     replace: list[tuple[SitePost, Tracked]] = field(default_factory=list)
     delete: list[Tracked] = field(default_factory=list)
     forget: list[Tracked] = field(default_factory=list)
+    # The register's new word for a post whose queue already agrees with
+    # the site: no request to Telegram, only the register catches up.
+    adopt: list[Tracked] = field(default_factory=list)
     drift: list[Drift] = field(default_factory=list)
 
 
@@ -109,6 +123,15 @@ def drift_of(tracked: Tracked, queue: dict[int, Queued]) -> Drift | None:
         return Drift(tracked.key, 'time', f'{first.at:.0f}')
     kind = _content_drift(tracked, first, queue)
     return Drift(tracked.key, kind) if kind else None
+
+
+def stands(queued: Queued | None, text: str, at: float) -> bool:
+    """Whether a queued message says ``text`` and goes out at ``at``."""
+    return (
+        queued is not None
+        and queued.text == text
+        and abs(queued.at - at) <= TIME_TOLERANCE_SEC
+    )
 
 
 def _content_drift(
@@ -179,13 +202,42 @@ class _Planner:
 
     def _live(self, held: Tracked, post: SitePost | None) -> None:
         """Decide a queued post whose hour is still ahead."""
+        held = self._caught_up(held, post)
         if (seen := drift_of(held, self.inputs.queue)) is not None:
-            self.out.drift.append(seen)  # the owner's hand: reported only
+            # the owner's hand: reported only
+            self.out.drift.append(self._reported(seen, post))
         elif post is None:
-            if held.key not in {p.key for p in self.inputs.due}:
+            if not self._due(held.key):
                 self.out.delete.append(held)  # withdrawn or sent for edit
         else:
             self._change(post, held)
+
+    def _caught_up(self, held: Tracked, post: SitePost | None) -> Tracked:
+        """Return the register's entry, adopting a queue the site agrees with.
+
+        The queue differs from the register but says what the site wants
+        now: that difference is our own edit, not the owner's hand.
+        """
+        if post is None or drift_of(held, self.inputs.queue) is None:
+            return held
+        wanted = replace(
+            held, at=post.publish_at or 0.0, text=self.inputs.texts[post.key]
+        )
+        if wanted == held or drift_of(wanted, self.inputs.queue) is not None:
+            return held
+        self.out.adopt.append(wanted)
+        return wanted
+
+    def _reported(self, seen: Drift, post: SitePost | None) -> Drift:
+        """Mark a drift whose post the site withdrew while it stays queued."""
+        left = (
+            post is None and seen.kind != 'missing' and not self._due(seen.key)
+        )
+        return replace(seen, withdrawn=True) if left else seen
+
+    def _due(self, key: str) -> bool:
+        """Whether the site hands the post out for publishing now."""
+        return key in {p.key for p in self.inputs.due}
 
     def _change(self, post: SitePost, held: Tracked) -> None:
         """Add the edit a queued post needs, or its replacement, or nothing."""
