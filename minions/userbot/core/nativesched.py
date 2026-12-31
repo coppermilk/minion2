@@ -107,10 +107,14 @@ def media_digest(post: SitePost) -> str:
     frame is part of it: a queued album cannot be edited into a photo, so
     that change is a replacement. The mark is added only for a single
     frame, which keeps the digest of every post queued before the flag.
+    The further frames a post names are part of it for the same reason:
+    another set of frames is another album.
     """
     raw = f'{post.draft_msg}|{post.cover}'
     if post.draft_single:
         raw += '|single'
+    if post.draft_more:
+        raw += '|' + ','.join(str(i) for i in post.draft_more)
     return hashlib.sha1(raw.encode(), usedforsecurity=False).hexdigest()[:12]
 
 

@@ -98,6 +98,8 @@ class _Account:
 
     # What each post asked of its draft: True = the named frame alone.
     singles: list[bool] = field(default_factory=list)
+    # The further frames each post named for its album.
+    mores: list[tuple[int, ...]] = field(default_factory=list)
 
     async def send_draft(  # noqa: PLR0913 -- as the account's own
         self,
@@ -106,8 +108,10 @@ class _Account:
         text: userchat.Text,
         *,
         single: bool = False,
+        more: tuple[int, ...] = (),
     ) -> int:
         self.singles.append(single)
+        self.mores.append(tuple(more))
         return await self.send_copy(chat, draft, text)
 
     async def send(self, chat: int, text: userchat.Text) -> int:
@@ -662,6 +666,21 @@ def test_the_feed_says_when_the_draft_is_one_frame() -> None:
         assert post.draft_single is False
 
 
+def test_the_feed_names_further_frames_only_for_a_single_frame() -> None:
+    """``more`` lists the other frames of the post's album, each once."""
+    named = {**DRAFT, 'single': True, 'more': [78, DRAFT['msg_id'], 78, 81]}
+    (post,) = siteposts.parse_feed(_feed(_item(draft=named)))
+    assert post.draft_more == (78, 81)
+    for other in (
+        {**DRAFT, 'more': [78]},  # a whole album brings its own frames
+        {**DRAFT, 'single': True, 'more': '78'},
+        {**DRAFT, 'single': True, 'more': [0, -3, '78', True, None]},
+        {**DRAFT, 'single': True},
+    ):
+        (post,) = siteposts.parse_feed(_feed(_item(draft=other)))
+        assert post.draft_more == ()
+
+
 def test_a_post_with_a_draft_goes_out_with_its_media(tmp_path: Path) -> None:
     """The draft's own photo, the site's text; the cover is not used."""
     rig = _Rig(tmp_path, _feed(_item(draft=DRAFT)))
@@ -861,6 +880,55 @@ def test_send_draft_single_of_a_loose_message_is_the_same_copy() -> None:
     assert (got, client.sent[0][1]) == (SENT_ID, 'a')
 
 
+def _send_frames(client: _Draft, msg_id: int, more: tuple[int, ...]) -> int:
+    install_telethon_stub()
+    account = userchat.Account(client, _gate())
+    return asyncio.run(
+        account.send_draft(
+            TARGET,
+            ('draft_tg', msg_id),
+            userchat.Text('two'),
+            single=True,
+            more=more,
+        )
+    )
+
+
+def test_send_draft_sends_the_named_frames_as_one_album() -> None:
+    """Two photos of one subject out of five dropped together: one album."""
+    client = _Draft(
+        {
+            27: (77, 'a'),
+            28: (77, 'b'),
+            29: (77, 'c'),
+            30: (77, 'd'),
+            40: (0, 'x'),
+        }
+    )
+    assert _send_frames(client, 29, (27, 40)) == SENT_ID
+    [(chat, file, kw)] = client.sent
+    # The order is the post's, the draft first; frames 28 and 30 stay behind.
+    assert (chat, file, kw['caption']) == (TARGET, ['c', 'a', 'x'], 'two')
+    assert client.reads == [[29, 27, 40]]
+
+
+def test_send_draft_leaves_out_a_named_frame_that_is_gone() -> None:
+    """A deleted or text-only frame is skipped; one frame left goes alone."""
+    client = _Draft({27: (77, 'a'), 28: (77, 'b'), 29: (0, None)})
+    assert _send_frames(client, 27, (28, 29, 99)) == SENT_ID
+    assert client.sent[0][1] == ['a', 'b']
+    alone = _Draft({27: (77, 'a'), 29: (0, None)})
+    assert _send_frames(alone, 27, (29, 99)) == SENT_ID
+    assert alone.sent[0][1] == 'a'
+
+
+def test_send_draft_names_a_frame_once_and_cuts_the_album_to_ten() -> None:
+    """Telegram takes ten frames at most; a repeated id is one frame."""
+    client = _Draft({i: (0, f'f{i}') for i in range(1, 15)})
+    assert _send_frames(client, 1, (2, 2, 1, *range(3, 15))) == SENT_ID
+    assert client.sent[0][1] == [f'f{i}' for i in range(1, 11)]
+
+
 def test_send_draft_without_the_flag_still_sends_the_album_whole() -> None:
     """No flag, an album frame: every frame goes out, as before."""
     client = _Draft({27: (77, 'a'), 28: (77, 'b'), 29: (77, 'c')})
@@ -931,6 +999,14 @@ def test_poster_asks_for_one_frame_when_the_post_says_so(
     whole = _Rig(tmp_path / 'whole', _feed(_item(draft=DRAFT)))
     asyncio.run(whole.poster().poll(NOW))
     assert whole.account.singles == [False]
+
+
+def test_poster_passes_the_further_frames_of_the_post(tmp_path: Path) -> None:
+    """The feed's ``more`` reaches the account in the feed's order."""
+    named = {**DRAFT, 'single': True, 'more': [81, 78]}
+    rig = _Rig(tmp_path, _feed(_item(draft=named)))
+    asyncio.run(rig.poster().poll(NOW))
+    assert (rig.account.singles, rig.account.mores) == ([True], [(81, 78)])
 
 
 # ------------------------------------------------- the first comment

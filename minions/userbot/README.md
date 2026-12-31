@@ -150,9 +150,16 @@ whole album, a loose one as itself. `draft: {..., single: true}` is the
 site's word that the post takes this frame alone -- Telegram glues photos
 dropped together into an album, and each may be meant for its own post --
 so only the named message is sent (`Account.send_copy`), whatever album it
-sits in. The mark is part of what a post queued in Telegram cannot change
-(`nativesched.media_digest`): a post that turns from album to frame, or
-back, is removed from the queue and placed again. A draft that cannot be
+sits in. `draft: {..., single: true, more: [msg_id, ...]}` names further
+messages of `@draft_tg` that the post takes with it: they go out as one
+album in the feed's order, the draft first, wherever each of them sits
+(two photos of one subject out of nine dropped together); a named frame
+that is gone is left out, with one frame left the draft goes alone, and an
+album is cut to ten frames. A userbot older than `more` sends the first
+frame alone. The mark and the list are part of what a post queued in
+Telegram cannot change (`nativesched.media_digest`): a post that turns
+from album to frame, or back, or takes another set of frames, is removed
+from the queue and placed again. A draft that cannot be
 sent falls back to the cover, then to text. The account must see `@draft_tg`: an unreadable channel is a
 log line (`drafts: ...`) and no file.
 
