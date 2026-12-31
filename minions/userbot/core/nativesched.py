@@ -35,6 +35,9 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from minion_core.richtext import Span
     from minions.userbot.core.siteposts import SitePost
 
 # Telegram queues up to 367 days ahead (site task 750); 365 leaves a margin.
@@ -59,6 +62,9 @@ class Tracked:
     text: str  # the plain text as sent
     media: str  # digest of what the post carries besides text
     seen: str = ''  # the queue's own mark of that media when we queued it
+    # Digest of the bold, links and emoji we sent; '' = queued before it was
+    # kept, so its look is unknown and never edited on a guess.
+    form: str = ''
 
 
 @dataclass(frozen=True)
@@ -114,6 +120,18 @@ def media_digest(post: SitePost) -> str:
     return hashlib.sha1(raw.encode(), usedforsecurity=False).hexdigest()[:12]
 
 
+def form_of(spans: Sequence[Span]) -> str:
+    """Return a digest of the formatting a message is sent with.
+
+    The plain text cannot tell a post whose bold or hidden link changed on
+    the site from one that did not; the digest can. It is kept in the
+    register and compared there, never with Telegram's own entities, which
+    Telegram may normalise.
+    """
+    raw = repr(sorted((s.kind, s.at, s.length, s.ref) for s in spans))
+    return hashlib.sha1(raw.encode(), usedforsecurity=False).hexdigest()[:12]
+
+
 def drift_of(tracked: Tracked, queue: dict[int, Queued]) -> Drift | None:
     """Compare a queued post with Telegram's queue; None when they agree."""
     first = queue.get(tracked.ids[0])
@@ -159,7 +177,8 @@ class Inputs:
     ``scheduled`` is the site's list of approved posts with an hour ahead,
     ``due`` the posts it hands out for publishing now, ``tracked`` what we
     queued, ``queue`` the channel's queue as Telegram holds it and
-    ``texts`` the plain text each wanted post would be sent with.
+    ``texts`` the plain text each wanted post would be sent with and
+    ``forms`` the digest of its formatting (``form_of``).
     """
 
     scheduled: list[SitePost]
@@ -168,6 +187,7 @@ class Inputs:
     queue: dict[int, Queued]
     texts: dict[str, str]
     now: float
+    forms: dict[str, str] = field(default_factory=dict)
 
 
 def plan(inputs: Inputs) -> Plan:
@@ -243,6 +263,8 @@ class _Planner:
         """Add the edit a queued post needs, or its replacement, or nothing."""
         moved = abs((post.publish_at or 0.0) - held.at) > TIME_TOLERANCE_SEC
         reworded = self.inputs.texts[post.key] != held.text
+        form = self.inputs.forms.get(post.key, '')
+        reworded = reworded or bool(held.form and form != held.form)
         if media_digest(post) != held.media or (
             (moved or reworded) and len(held.ids) > 1  # an album's caption
         ):

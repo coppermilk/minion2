@@ -100,6 +100,10 @@ class NativeSchedule:
                 {q.msg_id: _core(q) for q in queue},
                 {k: m.text for k, m in run.messages.items()},
                 now,
+                {
+                    k: nativesched.form_of(m.spans)
+                    for k, m in run.messages.items()
+                },
             )
         )
         await self._apply(decided, run)
@@ -140,9 +144,12 @@ class NativeSchedule:
         queue = await self.deps.account.queued(run.target)
         now = None if queue is None else {q.msg_id: _core(q) for q in queue}
         for (wanted, answer), old in sent:
+            # a look-only edit leaves the queue as it was: only the answer
+            # can say it landed
+            look_only = (wanted.text, wanted.at) == (old.text, old.at)
             took = (
                 answer
-                if now is None
+                if now is None or look_only
                 else nativesched.stands(
                     now.get(old.ids[0]), wanted.text, wanted.at
                 )
@@ -201,6 +208,7 @@ class NativeSchedule:
             message.text,
             digest,
             seen,
+            nativesched.form_of(message.spans),
         )
 
     async def _frames(
@@ -230,7 +238,12 @@ class NativeSchedule:
         took = await self.deps.account.edit_scheduled(
             run.target, old.ids[0], text
         )
-        wanted = replace(old, at=post.publish_at or 0.0, text=message.text)
+        wanted = replace(
+            old,
+            at=post.publish_at or 0.0,
+            text=message.text,
+            form=nativesched.form_of(message.spans),
+        )
         return wanted, took
 
     async def _delete(self, old: Tracked) -> bool:
@@ -262,6 +275,7 @@ class NativeSchedule:
                 str(v['text']),
                 str(v['media']),
                 str(v.get('seen', '')),
+                str(v.get('form', '')),
             )
             for k, v in raw.items()
         }
