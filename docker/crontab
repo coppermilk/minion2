@@ -10,6 +10,6 @@
 # otherwise mail job output instead of sending it there). No on-disk log.
 * * * * * root . /etc/minions.env && python -m minions.bots.week_clean.main >> /proc/1/fd/1 2>&1
 # wishlist: TG_TOKEN is mapped from TG_TOKEN_WISHLIST; WISHLIST_URL and
-# WISHLIST_CHAT ride in via /etc/minions.env (the batch service greps
-# WISHLIST). Unset URL/chat -> a clean no-op run.
+# WISHLIST_CHAT ride in via /etc/minions.env (the batch service saves its
+# whole environment there). Unset URL/chat -> a clean no-op run.
 * * * * * root . /etc/minions.env && TG_TOKEN="$TG_TOKEN_WISHLIST" python -m minions.bots.wishlist.main >> /proc/1/fd/1 2>&1
