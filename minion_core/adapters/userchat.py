@@ -641,8 +641,13 @@ class Account:
         )
         return _sent_id(sent)
 
-    async def send_draft(
-        self, chat: int, draft: tuple[str, int], text: Text
+    async def send_draft(  # noqa: PLR0913 -- chat + draft + text + the one flag
+        self,
+        chat: int,
+        draft: tuple[str, int],
+        text: Text,
+        *,
+        single: bool = False,
     ) -> int:
         """Send ``draft`` as it was dropped: a whole album, or one message.
 
@@ -652,7 +657,14 @@ class Account:
         Tema sent. A message with no album, or an album whose other frames
         are gone, is ``send_copy`` as before. Returns the id of the first
         message sent; 0 when nothing went out.
+
+        ``single`` is the site's word that the post takes this frame alone
+        (Telegram glues photos dropped together into an album, and each of
+        them may be meant for its own post): the named message is
+        ``send_copy`` whatever album it sits in, and the album is not read.
         """
+        if single:
+            return await self.send_copy(chat, draft, text)
         source, msg_id = draft
         raw = await self._call(
             READ, self.client.get_messages(source, ids=msg_id)

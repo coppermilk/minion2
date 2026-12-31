@@ -283,7 +283,8 @@ class SitePoster:
         """Send one post as its draft's media, cover or text; 0 if none landed.
 
         The draft's media is sent first when the post names one (the whole
-        album when the draft is part of one); a draft
+        album when the draft is part of one, the named frame alone when
+        the post says ``draft_single``); a draft
         that cannot be sent falls back to the cover, then to text, so an
         approved post is never lost over its picture. A ``text`` that
         carries ``schedule`` queues the post in Telegram for that hour.
@@ -291,7 +292,10 @@ class SitePoster:
         cover = post.cover
         if post.draft_msg:
             post_id = await self.deps.account.send_draft(
-                target, (siteposts.DRAFT_CHAT, post.draft_msg), text
+                target,
+                (siteposts.DRAFT_CHAT, post.draft_msg),
+                text,
+                single=post.draft_single,
             )
             if post_id:
                 return post_id

@@ -12,6 +12,7 @@ written over, and nothing at all happens while the switch is off.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from dataclasses import dataclass
 from dataclasses import field
@@ -248,6 +249,59 @@ def test_a_changed_picture_is_a_new_message(tmp_path: Path) -> None:
     rig.tick(_feed([], [_item(cover='https://i.ytimg.com/x.jpg')]), NOW + 600)
     assert rig.account.calls == ['place', 'delete', 'place']
     assert len(rig.account.queue) == 1
+
+
+@dataclass
+class _DraftAccount(_Account):
+    """A queue that also takes a post made of a @draft_tg message."""
+
+    drafts: list[tuple[int, bool]] = field(default_factory=list)
+
+    async def send_draft(  # noqa: PLR0913 -- as the account's own
+        self,
+        chat: int,
+        draft: tuple[str, int],
+        text: userchat.Text,
+        *,
+        single: bool = False,
+    ) -> int:
+        self.drafts.append((draft[1], single))
+        return await self.send(chat, text)
+
+
+FRAME = {'chat': 'draft_tg', 'msg_id': 60}
+
+
+def test_an_album_turned_into_one_frame_is_a_new_message(
+    tmp_path: Path,
+) -> None:
+    """A queued album cannot be edited into a photo: removed, placed again."""
+    rig = _Rig(tmp_path, account=_DraftAccount())
+    rig.tick(_feed([], [_item(draft=FRAME)]))
+    one = {**FRAME, 'single': True}
+    rig.tick(_feed([], [_item(draft=one)]), NOW + 600)
+    assert rig.account.calls == ['place', 'delete', 'place']
+    assert rig.account.drafts == [(60, False), (60, True)]  # type: ignore[attr-defined]
+    rig.tick(_feed([], [_item(draft=one)]), NOW + 1200)
+    assert rig.account.calls == ['place', 'delete', 'place']
+    rig.tick(_feed([], [_item(draft=FRAME)]), NOW + 1800)
+    assert rig.account.calls == ['place', 'delete', 'place', 'delete', 'place']
+    assert len(rig.account.queue) == 1
+
+
+def test_the_single_frame_is_part_of_what_a_queued_message_cannot_change() -> (
+    None
+):
+    """The mark changes the digest; without it the digest is the old one."""
+    album = _post(draft=FRAME)
+    frame = _post(draft={**FRAME, 'single': True})
+    assert (album.draft_single, frame.draft_single) == (False, True)
+    assert nativesched.media_digest(album) != nativesched.media_digest(frame)
+    # A post queued before the flag keeps its digest: no mass replacement.
+    before = hashlib.sha1(
+        f'60|{COVER}'.encode(), usedforsecurity=False
+    ).hexdigest()[:12]
+    assert nativesched.media_digest(album) == before
 
 
 def test_a_post_that_is_due_is_left_alone(tmp_path: Path) -> None:
