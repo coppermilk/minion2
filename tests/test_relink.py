@@ -12,16 +12,28 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
+from datetime import UTC
+from datetime import datetime
 from typing import TYPE_CHECKING
 from typing import cast
 
+import pytest
+import requests
+
+from minion_core.adapters import feed
 from minion_core.adapters import userchat
 from minions.userbot.core import relink
+from minions.userbot.core.shortlinks import share_key
 from minions.userbot.core.shortlinks import short_url
 from minions.userbot.glue import links
+from minions.userbot.glue.linkbook import BOOK_FILE
+from minions.userbot.glue.linkbook import RETRY_SEC
+from minions.userbot.glue.linkbook import LinkBook
 
 if TYPE_CHECKING:
     from pathlib import Path
+    from typing import Any
 
 DOMAIN = 'daetotyoma.com'
 TIKTOK = 'https://www.tiktok.com/@da_eto_tyoma/video/7709914477419924758?x=1'
@@ -173,13 +185,37 @@ def _post(msg_id: int, url: str = TIKTOK) -> userchat.Linked:
     )
 
 
+SHARE = 'https://vt.tiktok.com/ZSGnCGyg8/'
+
+
+@dataclass
+class _Net:
+    """Where addresses redirect; a short address works unless in ``dead``."""
+
+    to: dict[str, str] = field(default_factory=dict)
+    dead: set[str] = field(default_factory=set)
+    asked: list[str] = field(default_factory=list)
+
+    async def look(self, url: str) -> str:
+        """Answer as the network would, and record the question."""
+        self.asked.append(url)
+        if DOMAIN in url:
+            return '' if url in self.dead else 'https://somewhere/'
+        return self.to.get(url, '')
+
+
 @dataclass
 class _Fake:
-    """The two account calls the keeper makes, recorded."""
+    """The account calls the keeper makes, recorded."""
 
     posts: list[userchat.Linked]
     edits: list[tuple[int, dict[int, str]]] = field(default_factory=list)
     flooded: bool = False
+    # The channel's scheduled messages; None = the queue cannot be read.
+    queue: list[userchat.Linked] | None = field(default_factory=list)
+    queued_edits: list[int] = field(default_factory=list)
+    queue_edit_lands: bool = True
+    net: _Net = field(default_factory=_Net)
 
     async def linked(
         self, chat: int, limit: int, below: int = 0
@@ -209,9 +245,39 @@ class _Fake:
         ]
         return True
 
+    async def queued_links(self, chat: int) -> list[userchat.Linked] | None:
+        """Return the scheduled queue as it stands now."""
+        return None if self.queue is None else list(self.queue)
+
+    async def relink_queued(
+        self, chat: int, post: userchat.Linked, edit: userchat.Relinked
+    ) -> bool:
+        """Record the edit; it reaches the queue unless told otherwise."""
+        self.queued_edits.append(post.id)
+        if self.queue_edit_lands:
+            self.queue = [
+                _edited(p, edit) if p.id == post.id else p
+                for p in self.queue or []
+            ]
+        return True
+
     def strained(self, kind: str) -> bool:
         """Report the write lane as flooded when asked to."""
         return self.flooded
+
+
+def _edited(post: userchat.Linked, edit: userchat.Relinked) -> userchat.Linked:
+    """Return ``post`` as Telegram would hold it after ``edit``."""
+    units = edit.text.encode('utf-16-le')
+    fixed = []
+    for one in post.links:
+        at, size = edit.spans[one.index]
+        shown = units[at * 2 : (at + size) * 2].decode('utf-16-le')
+        url = shown if one.kind == 'url' else edit.urls.get(one.index, one.url)
+        fixed.append(userchat.LinkSpan(one.index, one.kind, at, size, url))
+    return userchat.Linked(
+        post.id, edit.text, post.date, edit.spans, tuple(fixed)
+    )
 
 
 def _replace_links(
@@ -225,6 +291,8 @@ def _replace_links(
 
 def _keeper(tmp_path: Path, fake: _Fake, said: list[str]) -> links.LinkKeeper:
     """Build a keeper over the fake account, awake all day, no pauses."""
+    book = LinkBook(tmp_path / BOOK_FILE, DOMAIN, fake.net.look)
+    book.load()
 
     async def say(text: str) -> None:
         said.append(text)
@@ -243,6 +311,7 @@ def _keeper(tmp_path: Path, fake: _Fake, said: list[str]) -> links.LinkKeeper:
             say=say,
             path=tmp_path / links.STATE_FILE,
             params=params,
+            book=book,
         )
     )
     keeper.load()
@@ -332,6 +401,156 @@ def test_off_does_nothing_and_status_answers(tmp_path: Path) -> None:
     assert not asyncio.run(keeper.command('/status'))
 
 
+# ------------------------------------------------- the scheduled messages
+
+
+def _queued(msg_id: int, ahead: float, url: str = TIKTOK) -> userchat.Linked:
+    """Return a scheduled message with a hidden link, ``ahead`` of NOW."""
+    return replace(_post(msg_id, url), date=NOW + ahead)
+
+
+def _on(tmp_path: Path, fake: _Fake) -> links.LinkKeeper:
+    """Return a keeper already switched on."""
+    keeper = _keeper(tmp_path, fake, [])
+    asyncio.run(keeper.command('/links_on'))
+    return keeper
+
+
+def test_a_scheduled_message_gets_short_links_once(tmp_path: Path) -> None:
+    """The queue is kept like the channel, and a second pass is empty."""
+    fake = _Fake([], queue=[_queued(7, HOUR)])
+    keeper = _on(tmp_path, fake)
+    assert asyncio.run(keeper.tick(NOW)) == 1
+    assert asyncio.run(keeper.tick(NOW)) == 0
+    assert fake.queued_edits == [7]
+    (left,) = fake.queue or []
+    assert left.links[0].url == short_url(TIKTOK, DOMAIN)
+    assert (left.text, left.date) == ('watch', NOW + HOUR)
+
+
+def test_the_nearest_hour_goes_first_within_the_shared_cap(
+    tmp_path: Path,
+) -> None:
+    """Queue and channel share the cap; the queue is served first."""
+    queue = [_queued(7, 3 * HOUR), _queued(8, HOUR), _queued(9, 2 * HOUR)]
+    fake = _Fake([_post(1)], queue=queue)
+    keeper = _on(tmp_path, fake)
+    assert asyncio.run(keeper.tick(NOW)) == CAP
+    assert fake.queued_edits == [8, 9]
+    assert fake.edits == []
+
+
+def test_a_message_about_to_go_out_is_left(tmp_path: Path) -> None:
+    """An edit minutes before the hour would race Telegram's send."""
+    fake = _Fake([], queue=[_queued(7, links.QUEUE_LEAD_SEC - 1)])
+    assert asyncio.run(_on(tmp_path, fake).tick(NOW)) == 0
+    assert fake.queued_edits == []
+
+
+def test_a_queue_edit_that_did_not_land_is_not_counted(tmp_path: Path) -> None:
+    """The queue is the judge: tried once a pass, again on the next."""
+    fake = _Fake([], queue=[_queued(7, HOUR)], queue_edit_lands=False)
+    keeper = _on(tmp_path, fake)
+    assert asyncio.run(keeper.tick(NOW)) == 0
+    assert fake.queued_edits == [7]
+    assert asyncio.run(keeper.tick(NOW)) == 0
+    assert fake.queued_edits == [7, 7]
+
+
+def test_an_unreadable_queue_does_not_stop_the_channel(tmp_path: Path) -> None:
+    """The published posts are kept even when the queue is not read."""
+    fake = _Fake([_post(1)], queue=None)
+    assert asyncio.run(_on(tmp_path, fake).tick(NOW)) == 1
+    assert [post for post, _ in fake.edits] == [1]
+
+
+def test_dry_reports_the_queue_and_edits_nothing(tmp_path: Path) -> None:
+    """A queue id equal to a post's is still reported: other numbering."""
+    fake, said = _Fake([_post(1)], queue=[_queued(1, HOUR)]), []
+    keeper = _keeper(tmp_path, fake, said)
+    asyncio.run(keeper.tick(NOW))
+    asyncio.run(keeper.tick(NOW))
+    (text,) = said
+    assert '\npost 1: ' in text
+    assert '\nscheduled post 1: ' in text
+    assert fake.queued_edits == []
+
+
+@pytest.mark.parametrize('tail', ['', ' next', '.', '), more', '\nnext'])
+@pytest.mark.parametrize('url', [TIKTOK, YOUTUBE, YOUTUBE[8:]])
+def test_canonical_text_is_the_same_before_and_after(
+    url: str, tail: str
+) -> None:
+    """The scheduler sees no difference in what the keeper shortened."""
+    head = '\u0441\u043b\u043e\u0432\u043e \U0001f929 ('
+    raw = f'{head}{url}{tail}'
+    kept = f'{head}{relink.rewrite(url, DOMAIN)}{tail}'
+    assert raw != kept
+    assert relink.canonical(raw, DOMAIN) == relink.canonical(kept, DOMAIN)
+
+
+def test_canonical_leaves_other_words_and_links_alone() -> None:
+    """Only video addresses are folded; a reworded text still differs."""
+    text = 'https://t.me/x/1 https://daetotyoma.com/collabs/ a.b/c'
+    assert relink.canonical(text, DOMAIN) == text
+    assert relink.canonical(YOUTUBE, '') == YOUTUBE
+    other = YOUTUBE.replace('9eZ2', '9eZ3')
+    assert relink.canonical(other, DOMAIN) != relink.canonical(YOUTUBE, DOMAIN)
+
+
+# ----------------------------------------- share links, dead addresses
+
+
+def test_a_share_link_is_followed_and_shortened(tmp_path: Path) -> None:
+    """vt.tiktok.com is looked up once, in the queue and the channel."""
+    net = _Net(
+        {SHARE: 'https://m.tiktok.com/v/1', 'https://m.tiktok.com/v/1': TIKTOK}
+    )
+    fake = _Fake([_post(1, SHARE)], queue=[_queued(7, HOUR, SHARE)], net=net)
+    assert asyncio.run(_on(tmp_path, fake).tick(NOW)) == CAP
+    short = short_url(TIKTOK, DOMAIN)
+    assert fake.edits == [(1, {0: short})]
+    assert (fake.queue or [])[0].links[0].url == short
+    assert net.asked.count(SHARE) == 1
+    again = LinkBook(tmp_path / BOOK_FILE, DOMAIN)
+    again.load()
+    assert again.full(SHARE) == TIKTOK.partition('?')[0]
+
+
+@pytest.mark.parametrize(
+    'target',
+    ['', 'https://www.tiktok.com/', 'https://evil.example/video/1234567'],
+)
+def test_a_share_link_to_no_video_is_left(tmp_path: Path, target: str) -> None:
+    """Nowhere, a page without a video, a foreign host: untouched."""
+    fake = _Fake([_post(1, SHARE)], net=_Net({SHARE: target}))
+    assert asyncio.run(_on(tmp_path, fake).tick(NOW)) == 0
+    assert fake.edits == []
+
+
+def test_a_short_address_that_leads_nowhere_is_not_used(
+    tmp_path: Path,
+) -> None:
+    """The long link stays until the shortener knows the video."""
+    short = short_url(TIKTOK, DOMAIN)
+    net = _Net(dead={short})
+    fake = _Fake([_post(1)], queue=[_queued(7, HOUR)], net=net)
+    keeper = _on(tmp_path, fake)
+    assert asyncio.run(keeper.tick(NOW)) == 0
+    assert asyncio.run(keeper.tick(NOW + 1)) == 0
+    assert net.asked == [short]  # not asked again so soon
+    net.dead.clear()
+    assert asyncio.run(keeper.tick(NOW + RETRY_SEC)) == CAP
+
+
+def test_the_share_links_are_told_from_other_tiktok_addresses() -> None:
+    """Only a bare code on the two share hosts is a share link."""
+    assert share_key('vm.tiktok.com/ZN8y?x=1') == 'vm.tiktok.com/ZN8y'
+    assert share_key(SHARE) == 'vt.tiktok.com/ZSGnCGyg8'
+    assert share_key('https://www.tiktok.com/@x') == ''
+    assert share_key('https://vt.tiktok.com/a/b') == ''
+
+
 def test_report_chunks_stay_under_the_limit() -> None:
     """A long dry report is split under Telegram's message size."""
     lines = ['x' * 100] * 100
@@ -404,3 +623,45 @@ def test_the_adapter_reads_every_entity_and_copies_them_back() -> None:
     assert hidden.url == short_url(TIKTOK, DOMAIN)  # type: ignore[attr-defined]
     assert raw.entities[2].url == TIKTOK  # the original is not mutated
     assert edit.text == f'go {short_url(YOUTUBE, DOMAIN)} now'
+
+
+def test_a_queued_message_is_edited_with_its_own_hour() -> None:
+    """Without the hour Telegram would send the message at once."""
+    seen: dict[str, object] = {}
+
+    class _Client:
+        async def edit_message(self, *args: object, **kw: object) -> None:
+            seen.update(kw, args=args)
+
+    account = userchat.Account(cast('Any', _Client()))
+    post = _queued(7, HOUR)
+    one = relink.plan(7, links.to_post(post).links, DOMAIN)
+    took = asyncio.run(
+        account.relink_queued(CHANNEL, post, links.to_edit(post, one))
+    )
+    assert took  # Telethon answers None for a scheduled message
+    assert seen['args'] == (CHANNEL, 7, 'watch')
+    assert seen['schedule'] == datetime.fromtimestamp(NOW + HOUR, UTC)
+
+
+def test_the_adapter_says_where_an_address_leads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A redirect gives its target; a 404 or a failure gives ''."""
+    answer = requests.Response()
+    answer.status_code = 302
+    answer.headers['Location'] = TIKTOK
+    asked: dict[str, object] = {}
+
+    def head(url: str, **kw: object) -> requests.Response:
+        asked.update(kw)
+        if url != SHARE:
+            raise requests.ConnectionError
+        return answer
+
+    monkeypatch.setattr(requests, 'head', head)
+    assert feed.location(SHARE) == TIKTOK
+    assert asked['allow_redirects'] is False
+    assert feed.location('https://down.example/') == ''
+    answer.status_code = 404
+    assert feed.location(SHARE) == ''

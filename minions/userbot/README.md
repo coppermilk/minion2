@@ -298,7 +298,7 @@ and compute one offline for an older post: `<code>` is the first seven bytes
 of SHA-256 over `<network>:<id>` on a 31-letter alphabet without `0 1 i l o`
 (`core/shortlinks.py`) -- the shortener's own naming rule, so no network
 call and no secret are needed. The four video networks are covered (tiktok,
-youtube, instagram, pinterest); an intermediary such as `vm.tiktok.com`, a
+youtube, instagram, pinterest), TikTok share links once looked up; a
 profile, a channel or any other address passes through untouched, as does
 everything when the domain is blank.
 
@@ -311,9 +311,28 @@ and rewrites each raw TikTok / YouTube / Instagram / Pinterest video address
 to its short one (`core/shortlinks.py`). The site's own addresses and `t.me`
 are never touched; any other link is left as is and listed in the report.
 
+A TikTok share link (`vt.tiktok.com`, `vm.tiktok.com`) names no video, so
+its redirect is looked up once (`glue/linkbook.py`, kept in
+`share-links.json`) and then it is shortened like any other. Before any
+link is replaced, the short address is asked whether it leads anywhere:
+the shortener answers 404 for a video the site does not know (a collab on
+another account, a video minutes old), and such a link stays as it is and
+is asked about again after half an hour. The question is a HEAD without
+`Accept-Language`, which the shortener counts as a robot, not a click.
+
+The channel's own "Scheduled messages" are kept the same way, before the
+published posts and nearest hour first: whoever queued the message (the
+owner by hand, or `native_schedule`), and also when the owner edited it.
+Only the links change; words, formatting, media and hour stay. The queue is
+read again before each edit, so the owner's fresh change is not written
+over, and after it, since only the queue tells whether an edit took. A
+message less than five minutes from its hour is left; it is shortened once
+out. The scheduler compares texts with the links shortened
+(`relink.canonical`), so this is never reported as `drift`.
+
 - **Modes** `off` / `dry` / `on`, persisted in `links.json`. A fresh install
   is `dry`: nothing is edited, the operator gets `post N: old -> new` once
-  per post. Only the operator, in the source chat, switches it:
+  per post (`scheduled post N: ...` for a queued one). Only the operator, in the source chat, switches it:
   `/links_dry`, `/links_on`, `/links_off`; `/links` reports. A mode change
   restarts the history walk from the top.
 - **Edits keep the post**: a hidden link changes only its address; a visible
@@ -543,6 +562,7 @@ of scalars and are the only part worth reading by eye.
   greeter_state.json           the admin-log cursor and DM budget
   comod.json                   who is on which shelf
   links.json                   link keeper: mode, history cursor, edits today
+  share-links.json             link keeper: TikTok share links -> their videos
   tgedit.json                  channel editor: package ids applied / dry-run
   tgedit_journal.jsonl         channel editor: before-images and outcomes
   tgedit_report.json           channel editor: every package's outcomes, for the site

@@ -7,6 +7,11 @@ each fresh feed and acts on what ``core/nativesched.py`` decides. It owns
 two files -- the register of what it queued (state) and the report for
 the site (outbox ``tg-scheduled.json``) -- and nothing else.
 
+Texts are compared with their video links shortened (``deps.canonical``):
+the link keeper (``glue/links.py``) shortens the visible ones in this very
+queue, and that must read neither as the owner's hand nor as a text the
+site wants put back.
+
 Off by default (``native_schedule`` in the aggregator settings): nothing
 is read from or written to Telegram until the owner says yes.
 """
@@ -54,6 +59,11 @@ BODY_LIMIT = 16000
 MARK_PREFIX = 'sitepost:'
 
 
+def _as_is(text: str) -> str:
+    """Return ``text``: compared as it stands."""
+    return text
+
+
 @dataclass(frozen=True)
 class NativeDeps:
     """Everything the native scheduler may reach; nothing else is in scope."""
@@ -65,6 +75,8 @@ class NativeDeps:
     state_file: Path
     enabled: bool = False
     outbox: Path | None = None  # outbox/ of the profile; None writes no file
+    # A text as it is compared: the link book's, with video links shortened.
+    canonical: Callable[[str], str] = _as_is
 
 
 @dataclass
@@ -86,19 +98,21 @@ class NativeSchedule:
         if queue is None:
             log.warning('native schedule: queue unreadable; nothing changed')
             return
+        messages = _messages(scheduled)
         run = _Run(
             targets[0],
             self._load(),
-            _messages(scheduled),
+            messages,
             {p.key: p.publish_at for p in scheduled if p.publish_at},
+            {k: self.deps.canonical(m.text) for k, m in messages.items()},
         )
         decided = nativesched.plan(
             nativesched.Inputs(
                 [p for p in scheduled if p.key in run.messages],
                 due,
                 run.held,
-                {q.msg_id: _core(q) for q in queue},
-                {k: m.text for k, m in run.messages.items()},
+                self._standing(queue),
+                run.texts,
                 now,
             )
         )
@@ -138,7 +152,7 @@ class NativeSchedule:
         if not sent:
             return
         queue = await self.deps.account.queued(run.target)
-        now = None if queue is None else {q.msg_id: _core(q) for q in queue}
+        now = None if queue is None else self._standing(queue)
         for (wanted, answer), old in sent:
             took = (
                 answer
@@ -198,7 +212,7 @@ class NativeSchedule:
             run.target,
             ids,
             post.publish_at or 0.0,
-            message.text,
+            run.texts[post.key],
             digest,
             seen,
         )
@@ -230,7 +244,9 @@ class NativeSchedule:
         took = await self.deps.account.edit_scheduled(
             run.target, old.ids[0], text
         )
-        wanted = replace(old, at=post.publish_at or 0.0, text=message.text)
+        wanted = replace(
+            old, at=post.publish_at or 0.0, text=run.texts[post.key]
+        )
         return wanted, took
 
     async def _delete(self, old: Tracked) -> bool:
@@ -243,6 +259,21 @@ class NativeSchedule:
         self.deps.store.drop_marks(f'{MARK_PREFIX}{old.key}:')
         log.info('native schedule: %s taken out of the queue', old.key)
         return True
+
+    def _standing(
+        self, queue: list[userchat.Queued]
+    ) -> dict[int, nativesched.Queued]:
+        """Return the channel's queue by id as the decisions read it."""
+        return {
+            q.msg_id: nativesched.Queued(
+                q.msg_id,
+                q.at,
+                self.deps.canonical(q.text),
+                q.media,
+                q.grouped_id,
+            )
+            for q in queue
+        }
 
     def _load(self) -> dict[str, Tracked]:
         """Read the register; an unreadable file is an empty one, logged."""
@@ -259,7 +290,7 @@ class NativeSchedule:
                 int(v['target']),
                 tuple(int(i) for i in v['ids']),
                 float(v['at']),
-                str(v['text']),
+                self.deps.canonical(str(v['text'])),
                 str(v['media']),
                 str(v.get('seen', '')),
             )
@@ -282,7 +313,7 @@ class NativeSchedule:
             return
         queue = await self.deps.account.queued(run.target) or []
         ours = {i for t in run.held.values() for i in t.ids}
-        standing = {q.msg_id: _core(q) for q in queue}
+        standing = self._standing(queue)
         items = [
             _item(t, standing.get(t.ids[0]), run)
             for t in sorted(run.held.values(), key=lambda t: t.at)[:REPORT_MAX]
@@ -318,6 +349,8 @@ class _Run:
     messages: dict[str, PremiumMessage]
     # key -> the hour the site wants now, for the posts the feed plans
     hours: dict[str, float] = field(default_factory=dict)
+    # key -> the text those messages are compared by (links shortened)
+    texts: dict[str, str] = field(default_factory=dict)
 
 
 def _item(
@@ -331,11 +364,11 @@ def _item(
     that has not landed, or the owner's hand. The first characters alone
     cannot tell that, since an edit may change the text further down.
     """
-    wanted = run.messages.get(held.key)
+    wanted = run.texts.get(held.key)
     behind = (
         wanted is not None
         and held.key in run.hours
-        and not nativesched.stands(queued, wanted.text, run.hours[held.key])
+        and not nativesched.stands(queued, wanted, run.hours[held.key])
     )
     return {
         'key': held.key,
@@ -365,11 +398,6 @@ def _js_length(value: object) -> int:
     """Length of the compact JSON as JavaScript counts it (UTF-16 units)."""
     text = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
     return len(text.encode('utf-16-le')) // 2
-
-
-def _core(q: userchat.Queued) -> nativesched.Queued:
-    """Return the adapter's queued message as the decisions read it."""
-    return nativesched.Queued(q.msg_id, q.at, q.text, q.media, q.grouped_id)
 
 
 def _messages(posts: list[SitePost]) -> dict[str, PremiumMessage]:

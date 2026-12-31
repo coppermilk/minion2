@@ -21,21 +21,20 @@ from dataclasses import field
 from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
-from typing import TYPE_CHECKING
+from pathlib import Path
 from typing import Any
 
 from minion_core.adapters import userchat
 from minions.userbot.core import config
 from minions.userbot.core import nativesched
 from minions.userbot.core import siteposts
+from minions.userbot.core.shortlinks import short_url
 from minions.userbot.core.siteposts import PosterParams
 from minions.userbot.core.state import DB_NAME
 from minions.userbot.core.state import Database
 from minions.userbot.glue import aggregator
 from minions.userbot.glue import nativesched as glue
-
-if TYPE_CHECKING:
-    from pathlib import Path
+from minions.userbot.glue.linkbook import LinkBook
 
 TARGET = -1002
 NOW = 1_800_000_000.0
@@ -136,6 +135,9 @@ class _Rig:
     enabled: bool = True
     body: str = ''
     account: _Account = field(default_factory=_Account)
+    book: LinkBook = field(
+        default_factory=lambda: LinkBook(Path('unused'), 'daetotyoma.com')
+    )
 
     def poster(self) -> aggregator.SitePoster:
         async def feed() -> str:
@@ -164,6 +166,7 @@ class _Rig:
                 state_file=self.tmp_path / glue.STATE_FILE,
                 enabled=self.enabled,
                 outbox=self.tmp_path,
+                canonical=self.book.canonical,
             )
         )
         return made
@@ -687,5 +690,66 @@ def test_a_quoted_post_is_queued_once_and_never_drifts(tmp_path: Path) -> None:
     rig.tick(feed)
     assert [q.text for q in rig.account.queue] == ['so?\nwhat now']
     rig.tick(feed, NOW + 600)
+    assert rig.account.calls == ['place']
+    assert rig.report()['drift'] == []
+
+
+RAW = 'watch https://youtu.be/9eZ2CS-4Q84?si=abc now'
+SHORT = f'watch {short_url(RAW.split()[1], "daetotyoma.com")} now'
+
+
+def _queue_says(rig: _Rig, text: str) -> None:
+    """Queue the raw post, then let its queued message read ``text``."""
+    rig.tick(_feed([], [_item(text=RAW)]))
+    rig.account.queue = [replace(q, text=text) for q in rig.account.queue]
+
+
+def test_links_shortened_in_the_queue_are_not_the_owners_hand(
+    tmp_path: Path,
+) -> None:
+    """The link keeper's edit is neither drift nor put back."""
+    rig = _Rig(tmp_path)
+    _queue_says(rig, SHORT)
+    rig.tick(_feed([], [_item(text=RAW)]))
+    assert rig.account.calls == ['place']
+    assert rig.account.queue[0].text == SHORT
+    assert rig.report()['drift'] == []
+    assert 'behind' not in rig.report()['items'][0]
+
+
+def test_a_site_edit_still_reaches_a_message_with_shortened_links(
+    tmp_path: Path,
+) -> None:
+    """The queue stays ours after the keeper: the site may change it."""
+    rig = _Rig(tmp_path)
+    _queue_says(rig, SHORT)
+    rig.tick(_feed([], [_item(text=f'{RAW} or never')]))
+    assert rig.account.calls == ['place', 'edit']
+    assert rig.report()['drift'] == []
+
+
+def test_the_owners_words_next_to_a_shortened_link_are_still_his(
+    tmp_path: Path,
+) -> None:
+    """Shortened links do not hide a real rewording."""
+    rig = _Rig(tmp_path)
+    _queue_says(rig, SHORT.replace('now', 'later'))
+    rig.tick(_feed([], [_item(text=RAW)]))
+    assert [d['kind'] for d in rig.report()['drift']] == ['caption']
+    assert rig.account.calls == ['place']
+
+
+def test_a_share_link_shortened_in_the_queue_is_not_drift(
+    tmp_path: Path,
+) -> None:
+    """Once its video is known, a share link reads as its short address."""
+    rig = _Rig(tmp_path)
+    raw = 'watch vt.tiktok.com/ZSabc/ now'
+    video = 'https://www.tiktok.com/@x/video/7709914477419924758'
+    rig.tick(_feed([], [_item(text=raw)]))
+    rig.book.videos['vt.tiktok.com/ZSabc'] = video
+    short = f'watch {short_url(video, "daetotyoma.com")} now'
+    rig.account.queue = [replace(q, text=short) for q in rig.account.queue]
+    rig.tick(_feed([], [_item(text=raw)]))
     assert rig.account.calls == ['place']
     assert rig.report()['drift'] == []

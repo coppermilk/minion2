@@ -16,6 +16,9 @@ What the owner did by hand in Telegram is never written over silently:
 the difference is reported (``Drift``, labelled as edited in Telegram) and
 that post is never touched again by this bot: no edit, no delete, no new
 placement, not even when the site withdraws it (daetotyoma.com task 844).
+The one exception is the link keeper, which shortens the video links of any
+queued message and touches nothing else (``glue/links.py``); the texts here
+arrive with those links already shortened, so its edit is no difference.
 Such a withdrawn post is reported as ``withdrawn``: its message is still
 queued, and only the owner can take it out.
 

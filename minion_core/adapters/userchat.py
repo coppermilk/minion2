@@ -45,6 +45,8 @@ import logging
 import time
 from dataclasses import dataclass
 from dataclasses import field
+from datetime import UTC
+from datetime import datetime
 from typing import TYPE_CHECKING
 from typing import Any
 
@@ -63,7 +65,6 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable
     from collections.abc import Callable
     from collections.abc import Sequence
-    from datetime import datetime
     from pathlib import Path
 
     from telethon import TelegramClient
@@ -999,8 +1000,8 @@ class Account:
         )
         return got is not None
 
-    async def queued(self, chat: int) -> list[Queued] | None:
-        """Return a chat's scheduled queue; None when it cannot be read."""
+    async def _queue(self, chat: int) -> list[Any] | None:
+        """Read a chat's scheduled messages; None when unreadable."""
         from telethon.tl.functions.messages import GetScheduledHistoryRequest
 
         peer = await self._call(READ, self.client.get_input_entity(chat))
@@ -1011,6 +1012,44 @@ class Account:
         )
         if got is None:
             return None
+        return list(getattr(got, 'messages', None) or ())
+
+    async def queued_links(self, chat: int) -> list[Linked] | None:
+        """Read a chat's scheduled queue for its links; None on failure.
+
+        ``Linked.date`` is the hour the message goes out.
+        """
+        rows = await self._queue(chat)
+        return None if rows is None else [_linked(raw) for raw in rows]
+
+    async def relink_queued(
+        self, chat: int, post: Linked, edit: Relinked
+    ) -> bool:
+        """Edit one queued message like ``relink``, keeping its hour.
+
+        True when Telegram raised nothing; as for ``edit_scheduled``, only
+        the queue read again tells whether the edit took.
+        """
+        ents = _reentities(post, edit)
+
+        async def work() -> bool:
+            await self.client.edit_message(
+                chat,
+                post.id,
+                edit.text,
+                formatting_entities=ents,
+                link_preview=post.preview,
+                schedule=datetime.fromtimestamp(post.date, UTC),
+            )
+            return True
+
+        return await self._call(WRITE, work()) is True
+
+    async def queued(self, chat: int) -> list[Queued] | None:
+        """Return a chat's scheduled queue; None when it cannot be read."""
+        rows = await self._queue(chat)
+        if rows is None:
+            return None
         return [
             Queued(
                 int(raw.id),
@@ -1019,7 +1058,7 @@ class Account:
                 int(getattr(raw, 'grouped_id', 0) or 0),
                 _media_sign(getattr(raw, 'media', None)),
             )
-            for raw in getattr(got, 'messages', None) or ()
+            for raw in rows
         ]
 
     async def edit_scheduled(self, chat: int, msg_id: int, text: Text) -> bool:

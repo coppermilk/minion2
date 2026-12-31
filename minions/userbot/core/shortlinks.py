@@ -12,16 +12,22 @@ no network call and no secret -- the worker recognises a code it has never
 stored by hashing its own feeds the same way.
 
 Only the four video networks are rewritten (tiktok, youtube, instagram,
-pinterest). Anything else -- an intermediary short link such as
-``vm.tiktok.com``, a channel, a site -- is left exactly as it came.
+pinterest). Anything else -- a channel, a site -- is left exactly as it
+came. A TikTok share link (``vt.tiktok.com``, ``vm.tiktok.com``) names no
+video: ``expand`` turns it into the video's address once somebody
+(``glue/linkbook``) has looked up where it leads.
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qs
 from urllib.parse import urlsplit
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 # 31 letters, no 0/1/i/l/o: the same alphabet as the worker's ``shortHash``.
 ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789'
@@ -30,6 +36,8 @@ CODE_LEN = 7
 
 _TIKTOK_HOST = re.compile(r'(^|\.)tiktok\.com$')
 _TIKTOK_PATH = re.compile(r'/video/(\d{6,})')
+_SHARE_HOSTS = ('vt.tiktok.com', 'vm.tiktok.com')
+_SHARE_PATH = re.compile(r'^/([A-Za-z0-9]+)/?$')
 _YOUTUBE_HOST = re.compile(r'(^|\.)youtube(-nocookie)?\.com$')
 _YOUTUBE_PATH = re.compile(r'^/(?:shorts|embed|live|v)/([\w-]{11})')
 _YOUTUBE_ID = re.compile(r'^[\w-]{11}$')
@@ -58,6 +66,25 @@ def _youtube_id(path: str, query: str) -> str:
         return ''
     video = parse_qs(query).get('v', [''])[0]
     return video if _YOUTUBE_ID.match(video) else ''
+
+
+def is_tiktok(url: str) -> bool:
+    """Whether ``url`` is an https address on tiktok.com."""
+    return url.startswith('https://') and bool(
+        _TIKTOK_HOST.search(_host_path(url)[0])
+    )
+
+
+def share_key(url: str) -> str:
+    """Return ``vt.tiktok.com/<code>`` of a TikTok share link, or ''."""
+    host, path, _ = _host_path(url if '://' in url else f'https://{url}')
+    found = _SHARE_PATH.match(path) if host in _SHARE_HOSTS else None
+    return f'{host}/{found.group(1)}' if found else ''
+
+
+def expand(url: str, videos: Mapping[str, str]) -> str:
+    """Return the video a known share link leads to, else ``url``."""
+    return videos.get(share_key(url), url)
 
 
 def source_of(url: str) -> str:
