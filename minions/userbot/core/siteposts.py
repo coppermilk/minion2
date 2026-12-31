@@ -91,10 +91,12 @@ class SitePost:
 
     A poll (feed ``kind`` ``poll``) carries ``poll`` and no text. A post
     made from a draft carries ``draft_msg``, the id of its message in
-    ``DRAFT_CHAT``; 0 = none. ``draft_single`` says that message goes out
-    alone even when it is a frame of an album (feed ``draft.single``).
-    ``draft_more`` names further messages of ``DRAFT_CHAT`` that go out
-    with it as one album, in that order (feed ``draft.more``).
+    ``DRAFT_CHAT``; 0 = none. Such a post may have an empty ``markup``: the
+    picture goes out without a caption. ``draft_single`` says that message
+    goes out alone even when it is a frame of an album (feed
+    ``draft.single``). ``draft_more`` names further messages of
+    ``DRAFT_CHAT`` that go out with it as one album, in that order (feed
+    ``draft.more``).
     """
 
     key: str
@@ -136,8 +138,9 @@ class SitePost:
 def parse_feed(raw: str) -> list[SitePost]:
     """Read ``/post-approvals.json``, oldest approval first.
 
-    ValueError when the document is not that feed. An item without a key
-    or a text is skipped: one broken item must not hold back the rest.
+    ValueError when the document is not that feed. An item without a key,
+    or with neither a text nor a draft's photo, is skipped: one broken item
+    must not hold back the rest.
     """
     return _read(raw, 'posts')
 
@@ -184,7 +187,9 @@ def _body_post(
     """Return the post or poll an item describes, without its schedule."""
     if item.get('kind') == 'poll':
         return _poll_post(key, item)
-    if not isinstance(text, str) or not text:
+    draft_msg = _draft_msg(item.get('draft'))
+    # A photo may go out with no words; a post with neither is no post.
+    if not isinstance(text, str) or not (text or draft_msg):
         return None
     links = item.get('links')
     cover = item.get('cover')
@@ -202,7 +207,7 @@ def _body_post(
         if isinstance(cover, str) and cover.startswith('https://')
         else '',
         approved_at=_epoch(item.get('approved_at')),
-        draft_msg=_draft_msg(item.get('draft')),
+        draft_msg=draft_msg,
         draft_single=_draft_single(item.get('draft')),
         draft_more=_draft_more(item.get('draft')),
         comment=comment if isinstance(comment, str) else '',

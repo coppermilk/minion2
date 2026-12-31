@@ -287,10 +287,23 @@ class SitePoster:
         the post says ``draft_single``, the named frames as one album when
         it lists ``draft_more``); a draft
         that cannot be sent falls back to the cover, then to text, so an
-        approved post is never lost over its picture. A ``text`` that
-        carries ``schedule`` queues the post in Telegram for that hour.
+        approved post is never lost over its picture. A post with no words
+        is its picture alone: it has no text to fall back to, so it did not
+        go out. A ``text`` that carries ``schedule`` queues the post in
+        Telegram for that hour.
         """
-        cover = post.cover
+        post_id = await self._send_media(target, text, post)
+        if post_id:
+            return post_id
+        if not text.body:
+            log.warning('%s has no words to post without media', post.key)
+            return 0
+        return await self.deps.account.send(target, text)
+
+    async def _send_media(
+        self, target: int, text: userchat.Text, post: SitePost
+    ) -> int:
+        """Send the post as its draft's media, else its cover; 0 if neither."""
         if post.draft_msg:
             post_id = await self.deps.account.send_draft(
                 target,
@@ -304,12 +317,12 @@ class SitePoster:
             log.warning(
                 'draft %d send failed; trying the cover', post.draft_msg
             )
-        if cover:
-            post_id = await self.deps.account.send_photo(target, cover, text)
-            if post_id:
-                return post_id
+        if not post.cover:
+            return 0
+        post_id = await self.deps.account.send_photo(target, post.cover, text)
+        if not post_id:
             log.warning('cover send failed; posting as text')
-        return await self.deps.account.send(target, text)
+        return post_id
 
     def _save(self) -> None:
         """Persist the posted log (insertion order: it is capped in front)."""

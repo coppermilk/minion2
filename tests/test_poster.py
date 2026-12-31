@@ -691,6 +691,49 @@ def test_a_post_with_a_draft_goes_out_with_its_media(tmp_path: Path) -> None:
     assert len(rig.handed) == 1
 
 
+def _wordless() -> dict[str, object]:
+    """Return a photo of the drafts channel approved with no text."""
+    draft = {'chat': 'draft_tg', 'msg_id': 21}
+    return _item(key='own-1', text='', links={}, cover=None, draft=draft)
+
+
+def test_only_a_post_with_a_draft_may_have_no_words() -> None:
+    """An empty text is a post when a draft's photo comes with it."""
+    draft = {'chat': 'draft_tg', 'msg_id': 21}
+    (post,) = siteposts.parse_feed(
+        _feed(
+            _item(key='photo', text='', cover=None, draft=draft),
+            _item(key='cover', text=''),
+            _item(key='other', text='', draft={'chat': 'x', 'msg_id': 21}),
+            _item(key='none', text=None, draft=draft),
+        )
+    )
+    assert (post.key, post.markup, post.draft_msg) == ('photo', '', 21)
+    assert siteposts.message_of(post.markup).text == ''
+
+
+def test_a_post_without_words_goes_out_as_its_photo(tmp_path: Path) -> None:
+    """The draft's photo is sent with an empty caption, once."""
+    rig = _Rig(tmp_path, _feed(_wordless()))
+    poster = rig.poster()
+    asyncio.run(poster.poll(NOW))
+    asyncio.run(poster.poll(NOW + HOUR))
+    ((kind, _, source, text),) = rig.account.sent
+    assert (kind, source, text.body) == ('draft', 'draft_tg/21', '')
+
+
+def test_a_lost_photo_without_words_is_tried_again(tmp_path: Path) -> None:
+    """No photo and no words: no empty message, and the next poll retries."""
+    rig = _Rig(tmp_path, _feed(_wordless()), account=_Account(draft_ok=False))
+    poster = rig.poster()
+    asyncio.run(poster.poll(NOW))
+    assert [kind for kind, *_ in rig.account.sent] == ['draft']
+    rig.account.draft_ok = True
+    asyncio.run(poster.poll(NOW + HOUR))
+    assert [kind for kind, *_ in rig.account.sent] == ['draft', 'draft']
+    assert len(poster.posted) == 1
+
+
 def test_a_draft_that_cannot_be_sent_falls_back_to_the_cover(
     tmp_path: Path,
 ) -> None:
