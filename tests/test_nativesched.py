@@ -72,6 +72,7 @@ class _Account:
     queue: list[userchat.Queued] = field(default_factory=list)
     next_id: int = 500
     refuse_place: bool = False
+    ignore_edit: bool = False  # Telegram answers an edit and keeps the text
     calls: list[str] = field(default_factory=list)
 
     async def send_photo(
@@ -103,6 +104,8 @@ class _Account:
         assert text.schedule is not None
         when = text.schedule
         self.calls.append('edit')
+        if self.ignore_edit:
+            return True
         self.queue = [
             replace(q, at=when.timestamp(), text=text.body)
             if q.msg_id == msg_id
@@ -405,16 +408,120 @@ def test_an_album_the_owner_regrouped_is_kept(tmp_path: Path) -> None:
     _untouched_after_site_edit(rig, 'album')
 
 
-def test_a_post_the_owner_edited_is_not_deleted_when_withdrawn(
+def test_a_withdrawn_post_is_deleted_even_with_the_owners_edit(
     tmp_path: Path,
 ) -> None:
-    """A withdrawn post with the owner's edit stays in the queue."""
+    """A revoked post leaves the queue whatever its drift (site task 904)."""
     rig = _Rig(tmp_path)
     _drifted(rig, text='my words')
     rig.tick(_feed([], []), NOW + 600)
+    assert rig.account.calls == ['place', 'delete']
+    assert rig.account.queue == []
+    assert rig.report()['removed'] == ['own-1']
+    assert rig.report()['drift'] == []
+
+
+def test_a_withdrawn_post_already_gone_is_forgotten(tmp_path: Path) -> None:
+    """The owner deleted it, then the site withdrew it: no delete, no drift."""
+    rig = _Rig(tmp_path)
+    rig.tick(_feed([], [_item()]))
+    rig.account.queue = []
+    rig.tick(_feed([], []), NOW + 600)
     assert rig.account.calls == ['place']
-    assert len(rig.account.queue) == 1
-    assert rig.report()['drift'][0]['label'] == 'edited_in_telegram'
+    assert rig.report()['drift'] == []
+    assert rig.report()['items'] == []
+
+
+def test_a_site_edit_is_never_labelled_as_the_owners(tmp_path: Path) -> None:
+    """The bot's own edit leaves no drift on the polls that follow."""
+    rig = _Rig(tmp_path)
+    rig.tick(_feed([], [_item()]))
+    edited = _feed([], [_item(text='new words')])
+    for step in range(1, 4):
+        rig.tick(edited, NOW + step * 600)
+    assert rig.account.calls == ['place', 'edit']
+    assert rig.report()['drift'] == []
+
+
+def test_a_change_of_styling_alone_is_edited_in(tmp_path: Path) -> None:
+    """Same words, new <b>: the queued message is edited (site task 904)."""
+    rig = _Rig(tmp_path)
+    rig.tick(_feed([], [_item(text='title and body')]))
+    before = rig.report()['items'][0]['rev']
+    rig.tick(_feed([], [_item(text='<b>title</b> and body')]), NOW + 600)
+    assert rig.account.calls == ['place', 'edit']
+    assert rig.report()['items'][0]['rev'] != before
+    assert rig.report()['drift'] == []
+
+
+def test_an_edit_telegram_did_not_apply_is_not_the_owners_edit(
+    tmp_path: Path,
+) -> None:
+    """Refused silently: no label, no retry loop, a later change goes in."""
+    rig = _Rig(tmp_path)
+    rig.tick(_feed([], [_item()]))
+    rig.account.ignore_edit = True
+    poster = rig.poster()
+    for step in range(1, 4):
+        rig.body = _feed([], [_item(text='new words')])
+        asyncio.run(poster.poll(NOW + step * 600))
+    assert rig.account.calls == ['place', 'edit']  # tried once
+    assert rig.report()['drift'] == []
+    assert rig.report()['items'][0]['head'] == 'hello'
+    rig.account.ignore_edit = False
+    rig.body = _feed([], [_item(text='newer words')])
+    asyncio.run(poster.poll(NOW + 4000))
+    assert rig.account.queue[0].text == 'newer words'
+
+
+def test_a_queue_that_already_holds_the_sites_text_is_not_drift(
+    tmp_path: Path,
+) -> None:
+    """Telegram holds the site's new text while the register is behind."""
+    rig = _Rig(tmp_path)
+    rig.tick(_feed([], [_item()]))
+    rig.account.queue = [replace(q, text='new') for q in rig.account.queue]
+    rig.tick(_feed([], [_item(text='new')]), NOW + 600)
+    assert rig.report()['drift'] == []  # one edit may follow: it sets the rev
+
+
+def test_trailing_space_added_by_telegram_is_not_drift(tmp_path: Path) -> None:
+    """Telegram trims message ends; that is not the owner's edit."""
+    rig = _Rig(tmp_path)
+    rig.tick(_feed([], [_item()]))
+    rig.account.queue = [replace(q, text='hello\n') for q in rig.account.queue]
+    rig.tick(_feed([], [_item()]), NOW + 600)
+    assert rig.report()['drift'] == []
+
+
+def test_the_report_tells_what_stands_in_telegram(tmp_path: Path) -> None:
+    """Each item carries the site's revision and a hash of Telegram's text."""
+    rig = _Rig(tmp_path)
+    rig.tick(_feed([], [_item()]))
+    (item,) = rig.report()['items']
+    assert item['rev'] == nativesched.message_rev('hello', ())
+    assert item['text_hash'] == nativesched.message_rev('hello', ())
+    rig.account.queue = [
+        replace(q, text='my words') for q in rig.account.queue
+    ]
+    rig.tick(_feed([], [_item()]), NOW + 600)
+    (item,) = rig.report()['items']
+    assert item['text_hash'] == nativesched.message_rev('my words', ())
+
+
+def test_a_register_without_revisions_is_brought_up_once(
+    tmp_path: Path,
+) -> None:
+    """A post queued before revisions existed gets one edit, then rests."""
+    rig = _Rig(tmp_path)
+    rig.tick(_feed([], [_item()]))
+    path = tmp_path / glue.STATE_FILE
+    body = json.loads(path.read_text())
+    body['own-1'].pop('rev')
+    path.write_text(json.dumps(body))
+    rig.tick(_feed([], [_item()]), NOW + 600)
+    rig.tick(_feed([], [_item()]), NOW + 1200)
+    assert rig.account.calls == ['place', 'edit']
 
 
 def test_a_styled_post_is_queued_once_and_never_drifts(tmp_path: Path) -> None:

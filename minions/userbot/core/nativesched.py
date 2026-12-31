@@ -14,8 +14,15 @@ alone: it is out, or on its way, and is never touched.
 
 What the owner did by hand in Telegram is never written over silently:
 the difference is reported (``Drift``, labelled as edited in Telegram) and
-that post is never touched again by this bot: no edit, no delete, no new
-placement, not even when the site withdraws it (daetotyoma.com task 844).
+that post gets no edit and no new placement from this bot (daetotyoma.com
+task 844). The one exception is a withdrawal: a post the site took back is
+deleted from the queue even when the owner touched it, so a revoked post
+never goes out and never leaves a twin behind (site task 904).
+
+A difference is the owner's hand only when Telegram holds a text that is
+neither what we queued nor what the site wants now. Our own edit that did
+not land, and a text that already equals the site's, are not drift (site
+task 904: a site edit froze the post as "edited in Telegram").
 """
 
 from __future__ import annotations
@@ -23,6 +30,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -50,6 +58,9 @@ class Tracked:
     text: str  # the plain text as sent
     media: str  # digest of what the post carries besides text
     seen: str = ''  # the queue's own mark of that media when we queued it
+    # What the site's text and styling were when we last put them in
+    # Telegram ('' = queued before revisions were kept).
+    rev: str = ''
 
 
 @dataclass(frozen=True)
@@ -84,6 +95,20 @@ class Plan:
     delete: list[Tracked] = field(default_factory=list)
     forget: list[Tracked] = field(default_factory=list)
     drift: list[Drift] = field(default_factory=list)
+    # Queued posts whose text already equals the site's: the register
+    # takes the site's text instead of calling it the owner's edit.
+    adopt: list[Tracked] = field(default_factory=list)
+
+
+def message_rev(text: str, spans: object) -> str:
+    """Return a short revision of a message: its words and their styling."""
+    raw = f'{text}|{spans!r}'
+    return hashlib.sha1(raw.encode(), usedforsecurity=False).hexdigest()[:12]
+
+
+def same_text(left: str, right: str) -> bool:
+    """Whether two texts agree; Telegram trims the ends of a message."""
+    return left.strip() == right.strip()
 
 
 def media_digest(post: SitePost) -> str:
@@ -107,7 +132,7 @@ def _content_drift(
     tracked: Tracked, first: Queued, queue: dict[int, Queued]
 ) -> str:
     """Name what changed in the message itself; '' when nothing did."""
-    if first.text != tracked.text:
+    if not same_text(first.text, tracked.text):
         return 'caption' if tracked.seen else 'text'
     if tracked.seen and first.media != tracked.seen:
         return 'media'
@@ -128,7 +153,8 @@ class Inputs:
     ``scheduled`` is the site's list of approved posts with an hour ahead,
     ``due`` the posts it hands out for publishing now, ``tracked`` what we
     queued, ``queue`` the channel's queue as Telegram holds it and
-    ``texts`` the plain text each wanted post would be sent with.
+    ``texts`` the plain text each wanted post would be sent with and
+    ``revs`` the revision (``message_rev``) of each wanted message.
     """
 
     scheduled: list[SitePost]
@@ -137,6 +163,7 @@ class Inputs:
     queue: dict[int, Queued]
     texts: dict[str, str]
     now: float
+    revs: dict[str, str] = field(default_factory=dict)
 
 
 def plan(inputs: Inputs) -> Plan:
@@ -171,18 +198,49 @@ class _Planner:
 
     def _live(self, held: Tracked, post: SitePost | None) -> None:
         """Decide a queued post whose hour is still ahead."""
-        if (seen := drift_of(held, self.inputs.queue)) is not None:
+        seen = drift_of(held, self.inputs.queue)
+        if post is None:
+            self._withdrawn(held, seen)
+            return
+        if seen is not None and seen.kind in {'text', 'caption'}:
+            held = self._adopted(held, post, seen)
+        elif seen is not None:
             self.out.drift.append(seen)  # the owner's hand: reported only
-        elif post is None:
-            if held.key not in {p.key for p in self.inputs.due}:
-                self.out.delete.append(held)  # withdrawn or sent for edit
-        else:
+            return
+        if held is not None:
             self._change(post, held)
+
+    def _withdrawn(self, held: Tracked, seen: Drift | None) -> None:
+        """Take a withdrawn post out of the queue, the owner's edit or not."""
+        if held.key in {p.key for p in self.inputs.due}:
+            if seen is not None:
+                self.out.drift.append(seen)  # sent for publishing: not ours
+        elif seen is not None and seen.kind == 'missing':
+            self.out.forget.append(held)  # already gone: nothing to delete
+        else:
+            self.out.delete.append(held)
+
+    def _adopted(
+        self, held: Tracked, post: SitePost, seen: Drift
+    ) -> Tracked | None:
+        """Return the post to judge; None when the owner's hand changed it.
+
+        A drifted text that equals the site's own is not the owner's.
+        """
+        first = self.inputs.queue[held.ids[0]]
+        if not same_text(first.text, self.inputs.texts[post.key]):
+            self.out.drift.append(seen)  # neither ours nor the site's
+            return None
+        adopted = replace(held, text=first.text)
+        self.out.adopt.append(adopted)
+        return adopted
 
     def _change(self, post: SitePost, held: Tracked) -> None:
         """Add the edit a queued post needs, or its replacement, or nothing."""
         moved = abs((post.publish_at or 0.0) - held.at) > TIME_TOLERANCE_SEC
-        reworded = self.inputs.texts[post.key] != held.text
+        reworded = self.inputs.texts[post.key] != held.text or (
+            self.inputs.revs.get(post.key, held.rev) != held.rev
+        )
         if media_digest(post) != held.media or (
             (moved or reworded) and len(held.ids) > 1  # an album's caption
         ):

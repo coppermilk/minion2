@@ -71,6 +71,8 @@ class NativeSchedule:
     deps: NativeDeps
     # key -> the media digest the last refused placement had
     _failed: dict[str, str] = field(default_factory=dict)
+    # key -> the revision of an edit Telegram took but did not apply
+    _unlanded: dict[str, str] = field(default_factory=dict)
 
     async def sync(
         self, scheduled: list[SitePost], due: list[SitePost], now: float
@@ -97,6 +99,7 @@ class NativeSchedule:
                 },
                 {k: m.text for k, m in run.messages.items()},
                 now,
+                {k: _rev(m) for k, m in run.messages.items()},
             )
         )
         await self._apply(decided, run)
@@ -107,6 +110,8 @@ class NativeSchedule:
         """Do what the plan says: forget, delete, replace, edit, place."""
         for gone in decided.forget:
             run.held.pop(gone.key, None)
+        for same in decided.adopt:
+            run.held[same.key] = same
         wanted = [*decided.place, *await self._remove(decided, run)]
         await self._edits(decided, run)
         for post in wanted:
@@ -117,6 +122,8 @@ class NativeSchedule:
     async def _edits(self, decided: nativesched.Plan, run: _Run) -> None:
         """Edit the queued messages whose text or hour changed."""
         for post, old in decided.edit:
+            if self._unlanded.get(post.key) == _rev(run.messages[post.key]):
+                continue  # Telegram did not take it before: not again
             changed = await self._edit(post, old, run)
             if changed is not None:
                 run.held[post.key] = changed
@@ -128,6 +135,7 @@ class NativeSchedule:
         for old in decided.delete:
             if await self._delete(old):
                 run.held.pop(old.key, None)
+                run.removed.append(old.key)
         again = []
         for post, old in decided.replace:
             if await self._delete(old):
@@ -165,6 +173,7 @@ class NativeSchedule:
             message.text,
             digest,
             seen,
+            _rev(message),
         )
 
     async def _frames(
@@ -183,7 +192,12 @@ class NativeSchedule:
     async def _edit(
         self, post: SitePost, old: Tracked, run: _Run
     ) -> Tracked | None:
-        """Change a queued message's text and hour; None when it failed."""
+        """Change a queued message's text and hour; None when it failed.
+
+        Telegram answering is not the edit landing: the queue is read back
+        and the text compared, so a refused edit is never recorded as done
+        (and never shows up later as the owner's change).
+        """
         when = datetime.fromtimestamp(post.publish_at or 0.0, UTC)
         message = run.messages[post.key]
         text = userchat.Text(message.text, message.spans, schedule=when)
@@ -192,8 +206,19 @@ class NativeSchedule:
         ):
             log.warning('native schedule: %s was not edited', post.key)
             return None
+        queue = await self.deps.account.queued(run.target) or []
+        now = next((q for q in queue if q.msg_id == old.ids[0]), None)
+        if now is None or not nativesched.same_text(now.text, message.text):
+            self._unlanded[post.key] = _rev(message)
+            log.warning('native schedule: %s edit did not land', post.key)
+            return None
         log.info('native schedule: %s edited, now %s', post.key, when)
-        return replace(old, at=post.publish_at or 0.0, text=message.text)
+        return replace(
+            old,
+            at=post.publish_at or 0.0,
+            text=message.text,
+            rev=_rev(message),
+        )
 
     async def _delete(self, old: Tracked) -> bool:
         """Take a queued post back out of Telegram, unsent; free its mark."""
@@ -224,6 +249,7 @@ class NativeSchedule:
                 str(v['text']),
                 str(v['media']),
                 str(v.get('seen', '')),
+                str(v.get('rev', '')),
             )
             for k, v in raw.items()
         }
@@ -244,6 +270,7 @@ class NativeSchedule:
             return
         queue = await self.deps.account.queued(run.target) or []
         ours = {i for t in run.held.values() for i in t.ids}
+        standing = {q.msg_id: q.text for q in queue}
         body = {
             'v': REPORT_VERSION,
             'generated_at': datetime.fromtimestamp(now, UTC).isoformat(),
@@ -253,6 +280,10 @@ class NativeSchedule:
                     'msg_id': t.ids[0],
                     'at': datetime.fromtimestamp(t.at, UTC).isoformat(),
                     'head': t.text[:HEAD_CHARS],
+                    # What the site wanted when we last wrote it, and a
+                    # hash of the words Telegram holds right now.
+                    'rev': t.rev,
+                    'text_hash': _hash(standing.get(t.ids[0], '')),
                 }
                 for t in sorted(run.held.values(), key=lambda t: t.at)[
                     :REPORT_MAX
@@ -267,6 +298,7 @@ class NativeSchedule:
                 }
                 for d in drift[:REPORT_MAX]
             ],
+            'removed': run.removed,
             'foreign': sum(1 for q in queue if q.msg_id not in ours),
         }
         atomic_write(
@@ -282,6 +314,17 @@ class _Run:
     target: int
     held: dict[str, Tracked]
     messages: dict[str, PremiumMessage]
+    removed: list[str] = field(default_factory=list)  # taken out this pass
+
+
+def _rev(message: PremiumMessage) -> str:
+    """Return the revision of a message: its words and their styling."""
+    return nativesched.message_rev(message.text, message.spans)
+
+
+def _hash(text: str) -> str:
+    """Return a short hash of the words Telegram holds; '' for none."""
+    return nativesched.message_rev(text.strip(), ()) if text else ''
 
 
 def _messages(posts: list[SitePost]) -> dict[str, PremiumMessage]:

@@ -233,12 +233,18 @@ has not handled yet, oldest approval first, with `cover` as the photo
   (`glue/nativesched.py`, decisions in `core/nativesched.py`). The same
   `sitepost:` mark is written first, so the poster never sends it again
   when its hour comes. A text or hour edited on the site is an
-  `edit_message`; a changed picture is a delete and a new queue entry; a
-  post withdrawn on the site is deleted unsent; a post whose hour has come
+  `edit_message` (also when only the styling changed; the queue is read back
+  and an edit Telegram did not apply is not recorded, so it never shows up as
+  the owner's); a changed picture is a delete and a new queue entry; a
+  post withdrawn on the site is deleted unsent, the owner's edit or not (site
+  task 904); a post whose hour has come
   is never touched. What the owner changed or deleted by hand in Telegram
   is not written over: it is reported as `drift` in `outbox/tg-scheduled.json`
   (kind `tg-scheduled` on the site), together with the queue (`items`)
-  and the number of messages in it that are not ours (`foreign`). A refused
+  and the number of messages in it that are not ours (`foreign`). Each item
+  carries `rev` (the site's revision when we last wrote it) and `text_hash`
+  (a hash of the words Telegram holds now); `removed` lists the posts taken
+  out this pass. A text equal to the site's is not drift. A refused
   queueing (queue full, hour too far) leaves no mark: the site's clock
   still publishes the post. Register: `native-scheduled.json` in the
   poster's directory. Rollback: set the flag to `false` (queued posts stay
