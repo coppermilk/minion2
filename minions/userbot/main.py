@@ -415,6 +415,7 @@ class Userbot:
                 state_file=pdir / NATIVE_STATE,
                 enabled=poster_params.native_schedule,
                 outbox=pdir / OUTBOX_DIR,
+                domain=load_link_params(self.settings).domain,
             )
         )
         # Link keeper: rewrites raw video links in the profile's channel to

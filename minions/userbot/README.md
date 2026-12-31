@@ -311,9 +311,19 @@ and rewrites each raw TikTok / YouTube / Instagram / Pinterest video address
 to its short one (`core/shortlinks.py`). The site's own addresses and `t.me`
 are never touched; any other link is left as is and listed in the report.
 
+The channel's own "Scheduled messages" are kept the same way, before the
+published posts and nearest hour first: whoever queued the message (the
+owner by hand, or `native_schedule`), and also when the owner edited it.
+Only the links change; words, formatting, media and hour stay. The queue is
+read again before each edit, so the owner's fresh change is not written
+over, and after it, since only the queue tells whether an edit took. A
+message less than five minutes from its hour is left; it is shortened once
+out. The scheduler compares texts with the links shortened
+(`relink.canonical`), so this is never reported as `drift`.
+
 - **Modes** `off` / `dry` / `on`, persisted in `links.json`. A fresh install
   is `dry`: nothing is edited, the operator gets `post N: old -> new` once
-  per post. Only the operator, in the source chat, switches it:
+  per post (`scheduled post N: ...` for a queued one). Only the operator, in the source chat, switches it:
   `/links_dry`, `/links_on`, `/links_off`; `/links` reports. A mode change
   restarts the history walk from the top.
 - **Edits keep the post**: a hidden link changes only its address; a visible

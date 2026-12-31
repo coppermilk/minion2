@@ -28,6 +28,7 @@ The rules, each a line in the task:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import timedelta
@@ -47,6 +48,17 @@ DEFAULT_MODE = 'dry'
 
 _KEEP_HOSTS = ('t.me', 'telegram.me', 'telegram.org')
 _UTF16 = 'utf-16-le'
+# An address in plain text, scheme or not, then whatever is glued to it.
+_ADDRESS = re.compile(
+    r"((?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}/[\w\-.~:/?#@!$&'*+,;=%]+)\S*",
+    re.ASCII | re.IGNORECASE,
+)
+# The keeper's own address of a video: a network's subdomain and the code.
+_SHORT = re.compile(
+    r'https://(?:tiktok|youtube|instagram|pinterest)\.[a-z0-9.-]+'
+    r'/[a-z0-9]{7}(?![\w/-])'
+)
+_TAIL = ".,;:!?'"
 
 
 @dataclass(frozen=True)
@@ -143,6 +155,25 @@ def rewrite(url: str, domain: str) -> str:
     return new if new != _absolute(url) else ''
 
 
+def canonical(text: str, domain: str) -> str:
+    """Return ``text`` with every video address in its short form.
+
+    A post reads the same here before and after the keeper shortened its
+    visible links, so comparing two canonical texts never takes that edit
+    for someone's rewording. What is glued to the end of such an address
+    is left out: where Telegram ends a link is its own rule.
+    """
+
+    def short(found: re.Match[str]) -> str:
+        url = found.group(1).rstrip(_TAIL)
+        ours = _SHORT.match(url)
+        if ours and _ours(_host(url), domain):
+            return ours.group(0)
+        return rewrite(url, domain) or found.group(0)
+
+    return _ADDRESS.sub(short, text) if domain else text
+
+
 def plan(post_id: int, links: tuple[Link, ...], domain: str) -> Plan:
     """Decide which links of one post to rewrite and which to report."""
     changes: list[Change] = []
@@ -212,15 +243,15 @@ def splice(edit: Edit, where: tuple[int, int], new: str) -> Edit:
     return Edit(units.decode(_UTF16), spans)
 
 
-def report(plans: list[Plan]) -> list[str]:
+def report(plans: list[Plan], noun: str = 'post') -> list[str]:
     """Render the dry-run lines: ``post N: old -> new`` and the others."""
     lines: list[str] = []
     for one in plans:
         lines += [
-            f'post {one.post_id}: {c.old} -> {c.new}' for c in one.changes
+            f'{noun} {one.post_id}: {c.old} -> {c.new}' for c in one.changes
         ]
         lines += [
-            f'post {one.post_id}: left as is {url}' for url in one.others
+            f'{noun} {one.post_id}: left as is {url}' for url in one.others
         ]
     return lines
 
