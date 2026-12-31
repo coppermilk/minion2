@@ -461,6 +461,31 @@ def test_another_set_of_frames_is_a_new_message(tmp_path: Path) -> None:
     assert nativesched.media_digest(_post(draft=one)) == before
 
 
+def test_a_photo_without_words_is_queued_and_never_behind(
+    tmp_path: Path,
+) -> None:
+    """An empty caption stands in the queue as what the site wants."""
+    rig = _Rig(tmp_path, account=_DraftAccount())
+    body = _feed([], [_item(text='', cover=None, draft=FRAME)])
+    rig.tick(body)
+    rig.tick(body, NOW + 600)
+    assert rig.account.calls == ['place']
+    (item,) = rig.report()['items']
+    assert (item['head'], item['queue_head']) == ('', '')
+    assert 'behind' not in item
+    assert rig.report()['drift'] == []
+
+
+def test_words_taken_off_a_queued_photo_are_an_edit(tmp_path: Path) -> None:
+    """The site drops the caption: the queued message is edited in place."""
+    rig = _Rig(tmp_path, account=_DraftAccount())
+    rig.tick(_feed([], [_item(cover=None, draft=FRAME)]))
+    rig.tick(_feed([], [_item(text='', cover=None, draft=FRAME)]), NOW + 600)
+    assert rig.account.calls == ['place', 'edit']
+    (queued,) = rig.account.queue
+    assert queued.text == ''
+
+
 def test_a_post_that_is_due_is_left_alone(tmp_path: Path) -> None:
     """Its hour came: the site lists it as due, and nothing is deleted."""
     rig = _Rig(tmp_path)

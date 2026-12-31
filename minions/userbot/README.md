@@ -230,7 +230,10 @@ minutes) the poster (`glue/aggregator.py` over the pure
 (`/post-approvals.json`, `{version: 2, posts: [{id, title, text, links,
 cover, approved_at}]}` -- approved posts only) and publishes each `id` it
 has not handled yet, oldest approval first, with `cover` as the photo
-(text only when there is none or the photo fails).
+(text only when there is none or the photo fails). A post may name a
+message of the owner's drafts channel (`draft`) whose photo goes out with it;
+only such a post may have an empty `text`, and then the photo goes out with no
+caption. If that photo cannot be sent, nothing is: there are no words to post.
 
 - **Exactly as written.** `text` carries two tags: `<tg-emoji
   emoji-id="...">X</tg-emoji>` (a premium emoji) and `<a
@@ -271,7 +274,8 @@ has not handled yet, oldest approval first, with `cover` as the photo
   site's hour is ours, the register adopts it and no drift is reported.
   Each item carries `head` (the first 60 characters the register holds)
   and `queue_head` (the same of what Telegram holds; empty when the
-  message is not in the queue), and `behind: true` while a post the site
+  message is not in the queue, or is a photo with no words: then `head` is
+  empty too, and `behind` tells the two apart), and `behind: true` while a post the site
   plans is queued with other words or another hour than the site wants
   (an edit that has not landed, or the owner's hand; the first characters
   alone cannot show an edit further down). The report is cut to the site's
