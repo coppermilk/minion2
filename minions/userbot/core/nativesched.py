@@ -203,12 +203,14 @@ class _Planner:
             self._withdrawn(held, seen)
             return
         if seen is not None and seen.kind in {'text', 'caption'}:
-            held = self._adopted(held, post, seen)
+            judged = self._adopted(held, post, seen)
         elif seen is not None:
             self.out.drift.append(seen)  # the owner's hand: reported only
             return
-        if held is not None:
-            self._change(post, held)
+        else:
+            judged = held
+        if judged is not None:
+            self._change(post, judged)
 
     def _withdrawn(self, held: Tracked, seen: Drift | None) -> None:
         """Take a withdrawn post out of the queue, the owner's edit or not."""
