@@ -641,13 +641,14 @@ class Account:
         )
         return _sent_id(sent)
 
-    async def send_draft(  # noqa: PLR0913 -- chat + draft + text + the one flag
+    async def send_draft(  # noqa: PLR0913 -- chat + draft + text + its frames
         self,
         chat: int,
         draft: tuple[str, int],
         text: Text,
         *,
         single: bool = False,
+        more: Sequence[int] = (),
     ) -> int:
         """Send ``draft`` as it was dropped: a whole album, or one message.
 
@@ -662,17 +663,15 @@ class Account:
         (Telegram glues photos dropped together into an album, and each of
         them may be meant for its own post): the named message is
         ``send_copy`` whatever album it sits in, and the album is not read.
+
+        ``more`` names further messages of the same chat that the post
+        takes with the draft: they go out as ONE album in the order given,
+        the draft first, wherever each of them sits (two photos of one
+        subject out of nine dropped together, or two loose messages). A
+        named frame that is gone is left out; with fewer than two left the
+        draft goes alone.
         """
-        if single:
-            return await self.send_copy(chat, draft, text)
-        source, msg_id = draft
-        raw = await self._call(
-            READ, self.client.get_messages(source, ids=msg_id)
-        )
-        group = int(getattr(raw, 'grouped_id', 0) or 0)
-        if not group:
-            return await self.send_copy(chat, draft, text)
-        frames = await self._album(source, msg_id, group)
+        frames = await self._frames(draft, single=single, more=more)
         if len(frames) < 2:  # noqa: PLR2004 -- one frame is no album
             return await self.send_copy(chat, draft, text)
         sent = await self._call(
@@ -688,6 +687,46 @@ class Account:
         if isinstance(sent, list):
             sent = sent[0] if sent else None
         return _sent_id(sent)
+
+    async def _frames(
+        self, draft: tuple[str, int], *, single: bool, more: Sequence[int]
+    ) -> list[object]:
+        """Return the messages that go out as one album; under two = none.
+
+        The named frames when the post lists them, nothing for a single
+        frame (the album around it is not read), else the draft's own
+        album.
+        """
+        source, msg_id = draft
+        if more:
+            return await self._named(source, (msg_id, *more))
+        if single:
+            return []
+        raw = await self._call(
+            READ, self.client.get_messages(source, ids=msg_id)
+        )
+        group = int(getattr(raw, 'grouped_id', 0) or 0)
+        if not group:
+            return []
+        return await self._album(source, msg_id, group)
+
+    async def _named(self, source: str, ids: Sequence[int]) -> list[object]:
+        """Return the named messages that carry media, in the order given.
+
+        One read for all of them; an id named twice counts once, a message
+        that is gone or has no media is skipped, and the list is cut to
+        ``ALBUM_MAX``.
+        """
+        wanted = list(dict.fromkeys(ids))[:ALBUM_MAX]
+        got = await self._call(
+            READ, self.client.get_messages(source, ids=wanted)
+        )
+        by_id = {
+            int(getattr(m, 'id', 0) or 0): m
+            for m in (got if isinstance(got, list) else [])
+            if m is not None and getattr(m, 'media', None) is not None
+        }
+        return [by_id[i] for i in wanted if i in by_id]
 
     async def _album(
         self, source: str, msg_id: int, group: int

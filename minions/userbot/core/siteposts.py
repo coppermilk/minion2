@@ -93,6 +93,8 @@ class SitePost:
     made from a draft carries ``draft_msg``, the id of its message in
     ``DRAFT_CHAT``; 0 = none. ``draft_single`` says that message goes out
     alone even when it is a frame of an album (feed ``draft.single``).
+    ``draft_more`` names further messages of ``DRAFT_CHAT`` that go out
+    with it as one album, in that order (feed ``draft.more``).
     """
 
     key: str
@@ -104,6 +106,7 @@ class SitePost:
     poll: SitePoll | None = None
     draft_msg: int = 0
     draft_single: bool = False
+    draft_more: tuple[int, ...] = ()
     # The post's first comment, in the post's own markup; '' = none.
     comment: str = ''
     # A picture for the first comment: a message of DRAFT_CHAT; 0 = none.
@@ -201,6 +204,7 @@ def _body_post(
         approved_at=_epoch(item.get('approved_at')),
         draft_msg=_draft_msg(item.get('draft')),
         draft_single=_draft_single(item.get('draft')),
+        draft_more=_draft_more(item.get('draft')),
         comment=comment if isinstance(comment, str) else '',
         comment_draft_msg=_message_id(item.get('comment_draft_msg_id')),
     )
@@ -227,6 +231,26 @@ def _draft_single(draft: object) -> bool:
         and isinstance(draft, dict)
         and draft.get('single') is True
     )
+
+
+def _draft_more(draft: object) -> tuple[int, ...]:
+    """Return the further frames the feed's ``draft`` names.
+
+    They count only on a single frame (``single: true``): a whole album
+    already brings its frames. Each id once, never the draft's own, in
+    the feed's order; the album's size is cut where it is sent.
+    """
+    if not _draft_single(draft) or not isinstance(draft, dict):
+        return ()
+    more = draft.get('more')
+    seen = {_draft_msg(draft)}
+    kept: list[int] = []
+    for value in more if isinstance(more, list) else []:
+        msg_id = _message_id(value)
+        if msg_id and msg_id not in seen:
+            seen.add(msg_id)
+            kept.append(msg_id)
+    return tuple(kept)
 
 
 def _message_id(value: object) -> int:

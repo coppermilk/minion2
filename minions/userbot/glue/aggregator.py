@@ -284,7 +284,8 @@ class SitePoster:
 
         The draft's media is sent first when the post names one (the whole
         album when the draft is part of one, the named frame alone when
-        the post says ``draft_single``); a draft
+        the post says ``draft_single``, the named frames as one album when
+        it lists ``draft_more``); a draft
         that cannot be sent falls back to the cover, then to text, so an
         approved post is never lost over its picture. A ``text`` that
         carries ``schedule`` queues the post in Telegram for that hour.
@@ -296,6 +297,7 @@ class SitePoster:
                 (siteposts.DRAFT_CHAT, post.draft_msg),
                 text,
                 single=post.draft_single,
+                more=post.draft_more,
             )
             if post_id:
                 return post_id

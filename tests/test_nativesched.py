@@ -388,6 +388,7 @@ class _DraftAccount(_Account):
     """A queue that also takes a post made of a @draft_tg message."""
 
     drafts: list[tuple[int, bool]] = field(default_factory=list)
+    mores: list[tuple[int, ...]] = field(default_factory=list)
 
     async def send_draft(  # noqa: PLR0913 -- as the account's own
         self,
@@ -396,7 +397,9 @@ class _DraftAccount(_Account):
         text: userchat.Text,
         *,
         single: bool = False,
+        more: tuple[int, ...] = (),
     ) -> int:
+        self.mores.append(tuple(more))
         self.drafts.append((draft[1], single))
         return await self.send(chat, text)
 
@@ -434,6 +437,28 @@ def test_the_single_frame_is_part_of_what_a_queued_message_cannot_change() -> (
         f'60|{COVER}'.encode(), usedforsecurity=False
     ).hexdigest()[:12]
     assert nativesched.media_digest(album) == before
+
+
+def test_another_set_of_frames_is_a_new_message(tmp_path: Path) -> None:
+    """A queued photo cannot grow into an album: removed, placed again."""
+    rig = _Rig(tmp_path, account=_DraftAccount())
+    one = {**FRAME, 'single': True}
+    two = {**one, 'more': [61]}
+    rig.tick(_feed([], [_item(draft=one)]))
+    rig.tick(_feed([], [_item(draft=two)]), NOW + 600)
+    assert rig.account.calls == ['place', 'delete', 'place']
+    assert rig.account.mores == [(), (61,)]  # type: ignore[attr-defined]
+    rig.tick(_feed([], [_item(draft=two)]), NOW + 1200)
+    assert rig.account.calls == ['place', 'delete', 'place']
+    other = {**one, 'more': [62]}
+    assert nativesched.media_digest(_post(draft=two)) != (
+        nativesched.media_digest(_post(draft=other))
+    )
+    # A single frame without further ones keeps the digest it had.
+    before = hashlib.sha1(
+        f'60|{COVER}|single'.encode(), usedforsecurity=False
+    ).hexdigest()[:12]
+    assert nativesched.media_digest(_post(draft=one)) == before
 
 
 def test_a_post_that_is_due_is_left_alone(tmp_path: Path) -> None:
