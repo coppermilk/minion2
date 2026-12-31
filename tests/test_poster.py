@@ -96,9 +96,18 @@ class _Account:
         self.sent.append(('draft', chat, f'{draft[0]}/{draft[1]}', text))
         return 900 + len(self.sent) if self.draft_ok else 0
 
-    async def send_draft(
-        self, chat: int, draft: tuple[str, int], text: userchat.Text
+    # What each post asked of its draft: True = the named frame alone.
+    singles: list[bool] = field(default_factory=list)
+
+    async def send_draft(  # noqa: PLR0913 -- as the account's own
+        self,
+        chat: int,
+        draft: tuple[str, int],
+        text: userchat.Text,
+        *,
+        single: bool = False,
     ) -> int:
+        self.singles.append(single)
         return await self.send_copy(chat, draft, text)
 
     async def send(self, chat: int, text: userchat.Text) -> int:
@@ -635,6 +644,24 @@ def test_the_feed_names_the_draft_message() -> None:
         assert post.draft_msg == 0
 
 
+def test_the_feed_says_when_the_draft_is_one_frame() -> None:
+    """Only ``single: true`` on a real draft means "this frame alone"."""
+    (post,) = siteposts.parse_feed(
+        _feed(_item(draft={**DRAFT, 'single': True}))
+    )
+    assert (post.draft_msg, post.draft_single) == (DRAFT['msg_id'], True)
+    for other in (
+        DRAFT,
+        {**DRAFT, 'single': False},
+        {**DRAFT, 'single': 1},
+        {**DRAFT, 'single': 'true'},
+        {'chat': 'other', 'msg_id': 77, 'single': True},
+        {'chat': 'draft_tg', 'msg_id': 0, 'single': True},
+    ):
+        (post,) = siteposts.parse_feed(_feed(_item(draft=other)))
+        assert post.draft_single is False
+
+
 def test_a_post_with_a_draft_goes_out_with_its_media(tmp_path: Path) -> None:
     """The draft's own photo, the site's text; the cover is not used."""
     rig = _Rig(tmp_path, _feed(_item(draft=DRAFT)))
@@ -804,6 +831,43 @@ def test_send_draft_without_an_album_goes_as_before() -> None:
     assert 'parse_mode' not in kw
 
 
+def test_send_draft_single_sends_only_the_named_frame_of_an_album() -> None:
+    """The post took one photo of three: the other two stay in the drafts."""
+    client = _Draft({27: (77, 'a'), 28: (77, 'b'), 29: (77, 'c')})
+    install_telethon_stub()
+    account = userchat.Account(client, _gate())
+    got = asyncio.run(
+        account.send_draft(
+            TARGET, ('draft_tg', 28), userchat.Text('one'), single=True
+        )
+    )
+    assert got == SENT_ID
+    [(chat, file, kw)] = client.sent
+    assert (chat, file, kw['caption']) == (TARGET, 'b', 'one')
+    # The album around the frame is not even read.
+    assert client.reads == [28]
+
+
+def test_send_draft_single_of_a_loose_message_is_the_same_copy() -> None:
+    """The flag on a message outside any album changes nothing."""
+    client = _Draft({27: (0, 'a')})
+    install_telethon_stub()
+    account = userchat.Account(client, _gate())
+    got = asyncio.run(
+        account.send_draft(
+            TARGET, ('draft_tg', 27), userchat.Text('x'), single=True
+        )
+    )
+    assert (got, client.sent[0][1]) == (SENT_ID, 'a')
+
+
+def test_send_draft_without_the_flag_still_sends_the_album_whole() -> None:
+    """No flag, an album frame: every frame goes out, as before."""
+    client = _Draft({27: (77, 'a'), 28: (77, 'b'), 29: (77, 'c')})
+    assert _send_draft(client, 28, userchat.Text('all')) == SENT_ID
+    assert client.sent[0][1] == ['a', 'b', 'c']
+
+
 def test_send_draft_of_an_album_cut_to_one_frame_is_a_single_send() -> None:
     """The other frames were deleted: the one left goes as a plain copy."""
     client = _Draft({27: (77, 'a')})
@@ -854,6 +918,19 @@ def test_poster_sends_the_drafts_album_through_the_account(
     rig = _Rig(tmp_path, _feed(_item(draft=DRAFT)))
     asyncio.run(rig.poster().poll(NOW))
     assert [row[0] for row in rig.account.sent] == ['draft']
+
+
+def test_poster_asks_for_one_frame_when_the_post_says_so(
+    tmp_path: Path,
+) -> None:
+    """The feed's ``single`` reaches the account; without it the album goes."""
+    rig = _Rig(tmp_path, _feed(_item(draft={**DRAFT, 'single': True})))
+    asyncio.run(rig.poster().poll(NOW))
+    assert rig.account.singles == [True]
+    (tmp_path / 'whole').mkdir()
+    whole = _Rig(tmp_path / 'whole', _feed(_item(draft=DRAFT)))
+    asyncio.run(whole.poster().poll(NOW))
+    assert whole.account.singles == [False]
 
 
 # ------------------------------------------------- the first comment

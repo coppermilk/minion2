@@ -87,8 +87,16 @@ class Plan:
 
 
 def media_digest(post: SitePost) -> str:
-    """Return what a queued message cannot change: its picture or album."""
+    """Return what a queued message cannot change: its picture or album.
+
+    Whether the draft goes out as its whole album or as the one named
+    frame is part of it: a queued album cannot be edited into a photo, so
+    that change is a replacement. The mark is added only for a single
+    frame, which keeps the digest of every post queued before the flag.
+    """
     raw = f'{post.draft_msg}|{post.cover}'
+    if post.draft_single:
+        raw += '|single'
     return hashlib.sha1(raw.encode(), usedforsecurity=False).hexdigest()[:12]
 
 

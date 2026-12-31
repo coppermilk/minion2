@@ -145,8 +145,15 @@ is `[{offset, length, id}]`: character offsets into `text`, `id` the
 document id of a premium emoji the glyph stands for. nas-update relays it (kind `tg-drafts`) when it
 changes. When the site's feed item carries `draft: {chat: "draft_tg",
 msg_id}`, the poster sends that message's media again with the site's text
-(`Account.send_copy`); a draft that cannot be sent falls back to the cover,
-then to text. The account must see `@draft_tg`: an unreadable channel is a
+(`Account.send_draft`): a message that sits in an album goes out as the
+whole album, a loose one as itself. `draft: {..., single: true}` is the
+site's word that the post takes this frame alone -- Telegram glues photos
+dropped together into an album, and each may be meant for its own post --
+so only the named message is sent (`Account.send_copy`), whatever album it
+sits in. The mark is part of what a post queued in Telegram cannot change
+(`nativesched.media_digest`): a post that turns from album to frame, or
+back, is removed from the queue and placed again. A draft that cannot be
+sent falls back to the cover, then to text. The account must see `@draft_tg`: an unreadable channel is a
 log line (`drafts: ...`) and no file.
 
 **The drafts' pictures (daetotyoma.com task 729).** The site's team must
@@ -160,12 +167,22 @@ of JPEG without EXIF (`files.shrink_jpeg`, Pillow) and written to
 content_base64}` -- one file per message, kind `tg-draft-files`. The site
 stores it in its files storage and shows `file_id` on the draft.
 
+Several pictures go in one body when the site says it takes them: its feed
+carries `draft_files_batch`, how many files one body may hold (the bot
+never packs more than 8), and the body is then `{v: 1, files: [{msg_id,
+mime, name, content_base64}, ...]}` -- as many waiting pictures as fit the
+600 000 characters of the kind, in the order they would have gone one by
+one. The first that does not fit waits for the next body, its bytes kept
+in memory so that it is not downloaded twice. A feed without the key means
+a site older than the batch: one picture per body in the old format, so
+the bot and the site can be updated in either order.
+
 The outbox holds one file per kind, so the pictures take turns: every two
 minutes the sender reads the site's public feed (`engines.aggregator`
 `feed_url`, `/post-approvals.json`), whose `draft_files` lists the message
-ids the site has a file for. The picture in the outbox stays there until
-its id is on that list; only then is the next one (the oldest unsent)
-written. A feed that cannot be read, or has no `draft_files` key, moves
+ids the site has a file for. What lies in the outbox stays there until
+every id of it is on that list; only then are the next ones (the oldest
+unsent) written. A feed that cannot be read, or has no `draft_files` key, moves
 nothing: unknown is never taken for sent. A picture the site answers for
 but does not confirm within an hour steps aside for the others and comes
 round again an hour later; a failed download rests the same way. Only bytes

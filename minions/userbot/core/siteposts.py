@@ -91,7 +91,8 @@ class SitePost:
 
     A poll (feed ``kind`` ``poll``) carries ``poll`` and no text. A post
     made from a draft carries ``draft_msg``, the id of its message in
-    ``DRAFT_CHAT``; 0 = none.
+    ``DRAFT_CHAT``; 0 = none. ``draft_single`` says that message goes out
+    alone even when it is a frame of an album (feed ``draft.single``).
     """
 
     key: str
@@ -102,6 +103,7 @@ class SitePost:
     approved_at: float  # epoch; 0 when the feed's date is unreadable
     poll: SitePoll | None = None
     draft_msg: int = 0
+    draft_single: bool = False
     # The post's first comment, in the post's own markup; '' = none.
     comment: str = ''
     # A picture for the first comment: a message of DRAFT_CHAT; 0 = none.
@@ -198,6 +200,7 @@ def _body_post(
         else '',
         approved_at=_epoch(item.get('approved_at')),
         draft_msg=_draft_msg(item.get('draft')),
+        draft_single=_draft_single(item.get('draft')),
         comment=comment if isinstance(comment, str) else '',
         comment_draft_msg=_message_id(item.get('comment_draft_msg_id')),
     )
@@ -211,6 +214,19 @@ def _draft_msg(draft: object) -> int:
     if not isinstance(msg_id, int) or isinstance(msg_id, bool):
         return 0
     return max(msg_id, 0)
+
+
+def _draft_single(draft: object) -> bool:
+    """Whether the feed's ``draft`` names one frame, not its whole album.
+
+    Only the JSON ``true`` counts, and only on a draft that names a
+    message: anything else keeps the album whole, as before the flag.
+    """
+    return (
+        _draft_msg(draft) > 0
+        and isinstance(draft, dict)
+        and draft.get('single') is True
+    )
 
 
 def _message_id(value: object) -> int:
