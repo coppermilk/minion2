@@ -639,3 +639,62 @@ def test_a_quoted_post_is_queued_once_and_never_drifts(tmp_path: Path) -> None:
     rig.tick(feed, NOW + 600)
     assert rig.account.calls == ['place']
     assert rig.report()['drift'] == []
+
+
+# ------------------------------------------------- a change of look only
+
+
+def test_a_bold_added_on_the_site_edits_the_queued_message(
+    tmp_path: Path,
+) -> None:
+    """The words stay; the bold is new: the queued message is edited."""
+    rig = _Rig(tmp_path)
+    rig.tick(_feed([], [_item(text='hello')]))
+    rig.tick(_feed([], [_item(text='<b>hello</b>')]), NOW + 600)
+    assert rig.account.calls == ['place', 'edit']
+    assert rig.report()['drift'] == []
+
+
+def test_a_look_only_edit_is_not_repeated(tmp_path: Path) -> None:
+    """Once the register holds the new look, the next poll sends nothing."""
+    rig = _Rig(tmp_path)
+    rig.tick(_feed([], [_item(text='hello')]))
+    rig.tick(_feed([], [_item(text='<b>hello</b>')]), NOW + 600)
+    rig.tick(_feed([], [_item(text='<b>hello</b>')]), NOW + 1200)
+    assert rig.account.calls == ['place', 'edit']
+
+
+def test_a_look_only_edit_that_fails_is_tried_again(tmp_path: Path) -> None:
+    """The adapter refused it: the register keeps the old look and retries."""
+    rig = _Rig(tmp_path, account=_Account(edit_answer=False))
+    rig.tick(_feed([], [_item(text='hello')]))
+    rig.tick(_feed([], [_item(text='<b>hello</b>')]), NOW + 600)
+    rig.tick(_feed([], [_item(text='<b>hello</b>')]), NOW + 1200)
+    assert rig.account.calls == ['place', 'edit', 'edit']
+
+
+def test_a_post_queued_before_the_look_was_kept_is_not_edited() -> None:
+    """An empty digest means unknown: no guess, no edit of the whole queue."""
+    (post,) = siteposts.parse_scheduled(
+        _feed([], [_item(text='<b>hello</b>', at=NOW + DAY)])
+    )
+    held = nativesched.Tracked(
+        'own-1',
+        TARGET,
+        (5,),
+        NOW + DAY,
+        'hello',
+        nativesched.media_digest(post),
+    )
+    out = nativesched.plan(
+        nativesched.Inputs(
+            [post],
+            [],
+            {'own-1': held},
+            {5: nativesched.Queued(5, NOW + DAY, 'hello')},
+            {'own-1': 'hello'},
+            NOW,
+            {'own-1': 'changed'},
+        )
+    )
+    assert (out.edit, out.replace) == ([], [])
