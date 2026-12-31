@@ -8,7 +8,8 @@ role token is sent only when the caller passes one (the post feed hides
 the plan ahead from a reader without it). A failure RAISES
 ``FeedUnreachableError`` naming the address and the reason, so the
 caller -- a background worker -- logs and waits for its next tick
-instead of reading "no feed" as "nothing to do".
+instead of reading "no feed" as "nothing to do". ``location`` only asks
+where an address redirects, and answers '' when it leads nowhere.
 
 The site sits behind Cloudflare, which turns away the stdlib's default
 client name (403), so the client says who it is.
@@ -18,6 +19,8 @@ from __future__ import annotations
 
 TIMEOUT_SEC = 30.0
 """Wall-time bound on one read."""
+LOCATION_TIMEOUT_SEC = 10.0
+"""Wall-time bound on asking where an address leads."""
 LIMIT_BYTES = 1_000_000
 """A feed larger than this is refused rather than read into memory."""
 USER_AGENT = 'minion2-feed/1'
@@ -25,6 +28,26 @@ USER_AGENT = 'minion2-feed/1'
 
 class FeedUnreachableError(RuntimeError):
     """The feed could not be read; the message names the address and why."""
+
+
+def location(url: str, timeout: float = LOCATION_TIMEOUT_SEC) -> str:
+    """Return where ``url`` redirects, not followed; '' = no redirect.
+
+    A HEAD, so nothing is downloaded. A failure is '' as well: the caller
+    asks again later either way.
+    """
+    import requests
+
+    try:
+        resp = requests.head(
+            url,
+            headers={'User-Agent': USER_AGENT},
+            timeout=timeout,
+            allow_redirects=False,
+        )
+    except requests.RequestException:
+        return ''
+    return resp.headers.get('Location', '') if resp.is_redirect else ''
 
 
 def read(url: str, timeout: float = TIMEOUT_SEC, token: str = '') -> str:

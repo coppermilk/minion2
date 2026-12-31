@@ -99,6 +99,8 @@ from minions.userbot.glue.grid import GridKeeper
 from minions.userbot.glue.grid import load_grid_params
 from minions.userbot.glue.history import ExportDeps
 from minions.userbot.glue.history import HistoryExport
+from minions.userbot.glue.linkbook import BOOK_FILE
+from minions.userbot.glue.linkbook import LinkBook
 from minions.userbot.glue.links import STATE_FILE as LINKS_FILE
 from minions.userbot.glue.links import LinkDeps
 from minions.userbot.glue.links import LinkKeeper
@@ -404,6 +406,11 @@ class Userbot:
                 mode=self.mode,
             )
         )
+        # Share links looked up and short addresses that work: shared by the
+        # link keeper and the scheduler, which compares texts through it.
+        link_params = load_link_params(self.settings)
+        book = LinkBook(pdir / BOOK_FILE, link_params.domain)
+        book.load()
         # The posts planned ahead wait in Telegram's own scheduled messages
         # (site task 784); off until ``native_schedule`` is true.
         self.aggregator.native = NativeSchedule(
@@ -415,7 +422,7 @@ class Userbot:
                 state_file=pdir / NATIVE_STATE,
                 enabled=poster_params.native_schedule,
                 outbox=pdir / OUTBOX_DIR,
-                domain=load_link_params(self.settings).domain,
+                canonical=book.canonical,
             )
         )
         # Link keeper: rewrites raw video links in the profile's channel to
@@ -427,7 +434,8 @@ class Userbot:
                 channel=lambda: self.live_targets()[0],
                 say=self.say,
                 path=pdir / LINKS_FILE,
-                params=load_link_params(self.settings),
+                params=link_params,
+                book=book,
             )
         )
         self.links.load()

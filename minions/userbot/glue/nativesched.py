@@ -7,7 +7,7 @@ each fresh feed and acts on what ``core/nativesched.py`` decides. It owns
 two files -- the register of what it queued (state) and the report for
 the site (outbox ``tg-scheduled.json``) -- and nothing else.
 
-Texts are compared with their video links shortened (``relink.canonical``):
+Texts are compared with their video links shortened (``deps.canonical``):
 the link keeper (``glue/links.py``) shortens the visible ones in this very
 queue, and that must read neither as the owner's hand nor as a text the
 site wants put back.
@@ -31,7 +31,6 @@ from typing import TYPE_CHECKING
 from minion_core.adapters import userchat
 from minion_core.kernel import atomic_write
 from minions.userbot.core import nativesched
-from minions.userbot.core import relink
 from minions.userbot.core import siteposts
 from minions.userbot.core.nativesched import Tracked
 
@@ -60,6 +59,11 @@ BODY_LIMIT = 16000
 MARK_PREFIX = 'sitepost:'
 
 
+def _as_is(text: str) -> str:
+    """Return ``text``: compared as it stands."""
+    return text
+
+
 @dataclass(frozen=True)
 class NativeDeps:
     """Everything the native scheduler may reach; nothing else is in scope."""
@@ -71,7 +75,8 @@ class NativeDeps:
     state_file: Path
     enabled: bool = False
     outbox: Path | None = None  # outbox/ of the profile; None writes no file
-    domain: str = ''  # the short links' domain; '' compares texts as they are
+    # A text as it is compared: the link book's, with video links shortened.
+    canonical: Callable[[str], str] = _as_is
 
 
 @dataclass
@@ -99,7 +104,7 @@ class NativeSchedule:
             self._load(),
             messages,
             {p.key: p.publish_at for p in scheduled if p.publish_at},
-            {k: self._canonical(m.text) for k, m in messages.items()},
+            {k: self.deps.canonical(m.text) for k, m in messages.items()},
         )
         decided = nativesched.plan(
             nativesched.Inputs(
@@ -255,10 +260,6 @@ class NativeSchedule:
         log.info('native schedule: %s taken out of the queue', old.key)
         return True
 
-    def _canonical(self, text: str) -> str:
-        """Return a text as it is compared: its video links shortened."""
-        return relink.canonical(text, self.deps.domain)
-
     def _standing(
         self, queue: list[userchat.Queued]
     ) -> dict[int, nativesched.Queued]:
@@ -267,7 +268,7 @@ class NativeSchedule:
             q.msg_id: nativesched.Queued(
                 q.msg_id,
                 q.at,
-                self._canonical(q.text),
+                self.deps.canonical(q.text),
                 q.media,
                 q.grouped_id,
             )
@@ -289,7 +290,7 @@ class NativeSchedule:
                 int(v['target']),
                 tuple(int(i) for i in v['ids']),
                 float(v['at']),
-                self._canonical(str(v['text'])),
+                self.deps.canonical(str(v['text'])),
                 str(v['media']),
                 str(v.get('seen', '')),
             )

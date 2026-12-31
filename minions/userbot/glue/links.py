@@ -14,6 +14,10 @@ further down the history, plus the whole queue of the channel's own
   ``pause_sec`` apart, and stops the pass when the write lane is strained
   (a FloodWait widened it) -- the next tick resumes where this one stopped.
 
+A TikTok share link is looked up first (``glue/linkbook``), and no link is
+replaced by a short address that leads nowhere: it stays as it is and is
+asked about again later.
+
 Queued messages go first, nearest hour first, and share the day's cap. The
 owner may be at work in that queue, so it is read again before every edit
 and the edit carries only what was just read: the links change, the words,
@@ -50,6 +54,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from collections.abc import Mapping
     from pathlib import Path
+
+    from minions.userbot.glue.linkbook import LinkBook
 
 log = logging.getLogger('userbot')
 
@@ -109,6 +115,7 @@ class LinkDeps:
     say: Callable[[str], Awaitable[None]]  # a line to the operator
     path: Path  # links.json
     params: LinkParams
+    book: LinkBook  # share links looked up, short addresses that work
 
 
 @dataclass
@@ -224,8 +231,9 @@ class LinkKeeper:
             return 0
         posts = await self._posts()
         due = [p for p in posts if relink.due(p.date, now, params.delay_sec)]
+        await self._learn(due, now)
         if self.state.mode == 'dry':
-            await self._report(due)
+            await self._report(due, now)
             self._advance(posts)
             return 0
         edited = await self._apply_queued(now)
@@ -257,10 +265,22 @@ class LinkKeeper:
         self.save()
 
     def _plan(self, post: userchat.Linked) -> relink.Plan:
-        """Plan one post against the configured domain."""
-        return relink.plan(
-            post.id, to_post(post).links, self.deps.params.domain
+        """Plan one post; a short address not known to work is no change."""
+        book, links = self.deps.book, to_post(post).links
+        full = tuple(replace(one, url=book.full(one.url)) for one in links)
+        plan = relink.plan(post.id, full, self.deps.params.domain)
+        works = [c for c in plan.changes if c.new in book.alive]
+        dead = [c for c in plan.changes if c.new not in book.alive]
+        return relink.Plan(
+            post.id,
+            tuple(replace(c, old=links[c.index].url) for c in works),
+            (*plan.others, *(links[c.index].url for c in dead)),
         )
+
+    async def _learn(self, posts: list[userchat.Linked], now: float) -> None:
+        """Look up what the plans of ``posts`` depend on."""
+        urls = [one.url for post in posts for one in post.links]
+        await self.deps.book.learn(urls, now)
 
     def _fresh(
         self, posts: list[userchat.Linked], reported: set[int]
@@ -271,12 +291,13 @@ class LinkKeeper:
         plans = [self._plan(p) for p in fresh]
         return [one for one in plans if one.changes or one.others]
 
-    async def _report(self, posts: list[userchat.Linked]) -> None:
+    async def _report(self, posts: list[userchat.Linked], now: float) -> None:
         """Send the dry-run lines for posts not reported yet this run."""
         lines = relink.report(self._fresh(posts, self.reported))
-        queue = await self.deps.account.queued_links(self.deps.channel())
+        queue = await self.deps.account.queued_links(self.deps.channel()) or []
+        await self._learn(queue, now)
         lines += relink.report(
-            self._fresh(queue or [], self.reported_queued), 'scheduled post'
+            self._fresh(queue, self.reported_queued), 'scheduled post'
         )
         if not lines:
             return
@@ -312,11 +333,11 @@ class LinkKeeper:
         waiting = [
             p
             for p in queue or []
-            if p.id not in tried
-            and p.date - now >= QUEUE_LEAD_SEC
-            and self._plan(p).changes
+            if p.id not in tried and p.date - now >= QUEUE_LEAD_SEC
         ]
-        return min(waiting, key=lambda p: p.date, default=None)
+        await self._learn(waiting, now)
+        needy = [p for p in waiting if self._plan(p).changes]
+        return min(needy, key=lambda p: p.date, default=None)
 
     async def _edit_queued(self, post: userchat.Linked, today: str) -> int:
         """Edit one queued message; return 1 when the queue confirms it."""

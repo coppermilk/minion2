@@ -21,7 +21,7 @@ from dataclasses import field
 from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
-from typing import TYPE_CHECKING
+from pathlib import Path
 from typing import Any
 
 from minion_core.adapters import userchat
@@ -34,9 +34,7 @@ from minions.userbot.core.state import DB_NAME
 from minions.userbot.core.state import Database
 from minions.userbot.glue import aggregator
 from minions.userbot.glue import nativesched as glue
-
-if TYPE_CHECKING:
-    from pathlib import Path
+from minions.userbot.glue.linkbook import LinkBook
 
 TARGET = -1002
 NOW = 1_800_000_000.0
@@ -137,6 +135,9 @@ class _Rig:
     enabled: bool = True
     body: str = ''
     account: _Account = field(default_factory=_Account)
+    book: LinkBook = field(
+        default_factory=lambda: LinkBook(Path('unused'), 'daetotyoma.com')
+    )
 
     def poster(self) -> aggregator.SitePoster:
         async def feed() -> str:
@@ -165,7 +166,7 @@ class _Rig:
                 state_file=self.tmp_path / glue.STATE_FILE,
                 enabled=self.enabled,
                 outbox=self.tmp_path,
-                domain='daetotyoma.com',
+                canonical=self.book.canonical,
             )
         )
         return made
@@ -736,3 +737,19 @@ def test_the_owners_words_next_to_a_shortened_link_are_still_his(
     rig.tick(_feed([], [_item(text=RAW)]))
     assert [d['kind'] for d in rig.report()['drift']] == ['caption']
     assert rig.account.calls == ['place']
+
+
+def test_a_share_link_shortened_in_the_queue_is_not_drift(
+    tmp_path: Path,
+) -> None:
+    """Once its video is known, a share link reads as its short address."""
+    rig = _Rig(tmp_path)
+    raw = 'watch vt.tiktok.com/ZSabc/ now'
+    video = 'https://www.tiktok.com/@x/video/7709914477419924758'
+    rig.tick(_feed([], [_item(text=raw)]))
+    rig.book.videos['vt.tiktok.com/ZSabc'] = video
+    short = f'watch {short_url(video, "daetotyoma.com")} now'
+    rig.account.queue = [replace(q, text=short) for q in rig.account.queue]
+    rig.tick(_feed([], [_item(text=raw)]))
+    assert rig.account.calls == ['place']
+    assert rig.report()['drift'] == []

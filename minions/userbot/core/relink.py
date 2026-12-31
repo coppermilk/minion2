@@ -33,9 +33,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from minions.userbot.core.shortlinks import expand
 from minions.userbot.core.shortlinks import short_url
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 HIDDEN = 'text'
 """A text_url entity: the address is hidden behind words."""
@@ -155,13 +160,16 @@ def rewrite(url: str, domain: str) -> str:
     return new if new != _absolute(url) else ''
 
 
-def canonical(text: str, domain: str) -> str:
+def canonical(
+    text: str, domain: str, videos: Mapping[str, str] | None = None
+) -> str:
     """Return ``text`` with every video address in its short form.
 
     A post reads the same here before and after the keeper shortened its
     visible links, so comparing two canonical texts never takes that edit
     for someone's rewording. What is glued to the end of such an address
-    is left out: where Telegram ends a link is its own rule.
+    is left out: where Telegram ends a link is its own rule. ``videos``
+    are the share links whose video is known (``shortlinks.expand``).
     """
 
     def short(found: re.Match[str]) -> str:
@@ -169,7 +177,8 @@ def canonical(text: str, domain: str) -> str:
         ours = _SHORT.match(url)
         if ours and _ours(_host(url), domain):
             return ours.group(0)
-        return rewrite(url, domain) or found.group(0)
+        full = expand(url, videos or {})
+        return rewrite(full, domain) or found.group(0)
 
     return _ADDRESS.sub(short, text) if domain else text
 
